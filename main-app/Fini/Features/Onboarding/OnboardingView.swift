@@ -26,6 +26,7 @@ struct OnboardingView: View {
     @State private var balance = AmountInput(fractionDigits: 2)
     @State private var income = AmountInput(fractionDigits: 2)
     @State private var incomeFrequency: Frequency = .monthly
+    @State private var incomeVaries = false
     @State private var payday = DayKey(date: .now)
     @State private var picker: SetupPicker?
     @State private var billForm: RuleFormRequest?
@@ -218,6 +219,23 @@ struct OnboardingView: View {
                 Chip(symbol: "calendar", title: "Next on \(payday.shortDate)", isActive: true) { picker = .payday }
             }
             .padding(.top, Theme.Space.l)
+            Chip(
+                symbol: "arrow.up.arrow.down",
+                title: incomeVaries ? "Changes each time" : "Same each time",
+                isActive: incomeVaries
+            ) {
+                withAnimation(.snappy) { incomeVaries.toggle() }
+            }
+            .padding(.top, Theme.Space.s)
+            if incomeVaries {
+                Text("fini adds this as an estimate on payday and asks you what really landed.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, Theme.Space.xl)
+                    .padding(.top, Theme.Space.s)
+                    .transition(.opacity)
+            }
             Spacer()
             Keypad(input: $income)
                 .padding(.horizontal, Theme.Space.l)
@@ -319,7 +337,8 @@ struct OnboardingView: View {
             let salary = store.liveCategories(kind: .income).first { $0.name == "Salary" }
             store.addRule(
                 title: "Salary", kind: .income, amountMinor: income.minor,
-                frequency: incomeFrequency, start: max(payday, today.key), category: salary
+                frequency: incomeFrequency, start: max(payday, today.key), category: salary,
+                isVariable: incomeVaries
             )
         }
         RecurringPoster(store: store).run(today: today.key)

@@ -7,6 +7,10 @@ import SwiftData
 // later server sync can exchange "rows changed since X".
 //
 // Enums are stored as raw strings and days as `yyyymmdd` integers.
+//
+// People already have data saved in this shape. Any property added later must
+// be optional or have a default written on its declaration, so the saved data
+// still opens without a migration step.
 
 protocol SyncedModel: AnyObject {
     var id: UUID { get }
@@ -158,6 +162,9 @@ final class Trip: SyncedModel {
     /// Last day of the trip, inclusive. `nil` while it is open-ended.
     var endDayKey: Int?
     var budgetMinor: Int?
+    /// The currency spent on the trip, when it isn't the home currency.
+    /// A trip with one can hold a forex balance.
+    var currencyCode: String?
     @Relationship(inverse: \Persona.trips) var members: [Persona]
 
     init(name: String, emoji: String, startDayKey: Int, endDayKey: Int? = nil, budgetMinor: Int? = nil) {
@@ -203,6 +210,10 @@ final class RecurringRule: SyncedModel {
     var isPaused: Bool
     /// The last day the poster has processed for this rule.
     var postedThroughDayKey: Int?
+    /// The amount differs each time (a salary paid in another currency, say).
+    /// Each occurrence is posted as an estimate for the user to confirm, and
+    /// `amountMinor` follows the last confirmed figure.
+    var isVariable: Bool = false
 
     init(
         title: String, kind: EntryKind, amountMinor: Int, frequency: Frequency, interval: Int = 1,
@@ -262,6 +273,16 @@ final class LedgerEntry: SyncedModel {
     /// so a removed occurrence is never posted again.
     var occurrenceKey: String?
     @Relationship(deleteRule: .cascade, inverse: \SplitShare.entry) var shares: [SplitShare]
+    /// The amount in another currency's minor units, when the entry was made
+    /// in one. `amountMinor` is always the home-currency value.
+    var foreignAmountMinor: Int?
+    var foreignCurrencyCode: String?
+    /// `amountMinor` is a guess until the user enters what really moved.
+    var isEstimate: Bool = false
+    /// An expense paid out of its trip's forex balance.
+    var fromForex: Bool = false
+    /// For a forex convert-back: what the forex sold had cost.
+    var forexBookMinor: Int?
 
     init(kind: EntryKind, amountMinor: Int, dayKey: Int, title: String = "") {
         self.id = UUID()
@@ -365,7 +386,10 @@ extension LedgerEntry {
                     personaID: $0.isMine ? nil : ($0.persona?.id ?? LedgerEntry.orphanPersonaID),
                     amount: $0.amountMinor
                 )
-            }
+            },
+            fromForex: fromForex,
+            foreignAmount: foreignAmountMinor,
+            forexBook: forexBookMinor
         )
     }
 }

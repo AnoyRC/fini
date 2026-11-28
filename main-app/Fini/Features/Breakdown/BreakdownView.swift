@@ -41,6 +41,12 @@ struct BreakdownView: View {
         ScreenScroll {
             if cycleOffset == 0 {
                 headline(summary)
+                if summary.forexHeld > 0 {
+                    Text("Forex you hold on trips cost \(money(summary.forexHeld, currency)). It's kept apart and isn't counted in what's left.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             cyclePicker(cycle)

@@ -43,6 +43,10 @@ struct RootView: View {
                     EntryEditorView(mode: mode)
                 case .hub:
                     HubView()
+                case .confirm(let entry):
+                    ConfirmAmountSheet(entry: entry)
+                case .pending:
+                    PendingConfirmationsSheet()
                 }
             }
             .environment(\.currencyCode, profiles.first?.currencyCode ?? "USD")

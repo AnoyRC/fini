@@ -45,12 +45,16 @@ struct CategoryPickerCard: View {
     }
 }
 
-/// Chooses what paid for an expense: the bank, a card, or another person.
+/// Chooses what paid for an expense: the trip's forex, the bank, a card, or
+/// another person. Exactly one of them.
 struct PaidWithPickerCard: View {
     let cards: [CreditCard]
     let personas: [Persona]
     @Binding var card: CreditCard?
     @Binding var paidBy: Persona?
+    @Binding var fromForex: Bool
+    /// What's left of the trip's forex, e.g. "$470 left". Nil hides the option.
+    var forexDetail: String?
     /// Recurring bills can only be paid by the user.
     var allowsPersonaPayer: Bool = true
     let onDone: () -> Void
@@ -60,12 +64,28 @@ struct PaidWithPickerCard: View {
             FloatingCardTitle(title: "Paid with")
             ScrollView {
                 VStack(spacing: 2) {
+                    if let forexDetail {
+                        RadioRow(
+                            title: "Forex",
+                            subtitle: forexDetail,
+                            symbol: "banknote.fill",
+                            symbolColor: Color(hex: "3E9BFF"),
+                            isSelected: fromForex
+                        ) {
+                            fromForex = true
+                            card = nil
+                            paidBy = nil
+                            onDone()
+                        }
+                    }
+
                     RadioRow(
                         title: "Bank",
                         subtitle: "Comes straight out of your balance",
                         symbol: "building.columns.fill",
-                        isSelected: paidBy == nil && card == nil
+                        isSelected: paidBy == nil && card == nil && !fromForex
                     ) {
+                        fromForex = false
                         card = nil
                         paidBy = nil
                         onDone()
@@ -77,8 +97,9 @@ struct PaidWithPickerCard: View {
                             subtitle: option.last4.isEmpty ? "Credit card" : "Card ending \(option.last4)",
                             symbol: "creditcard.fill",
                             symbolColor: Color(hex: option.colorHex),
-                            isSelected: paidBy == nil && card?.id == option.id
+                            isSelected: paidBy == nil && card?.id == option.id && !fromForex
                         ) {
+                            fromForex = false
                             card = option
                             paidBy = nil
                             onDone()
@@ -96,8 +117,9 @@ struct PaidWithPickerCard: View {
                                 subtitle: "You'll owe them your share",
                                 symbol: "person.fill",
                                 symbolColor: persona.color,
-                                isSelected: paidBy?.id == persona.id
+                                isSelected: paidBy?.id == persona.id && !fromForex
                             ) {
+                                fromForex = false
                                 paidBy = persona
                                 card = nil
                                 onDone()

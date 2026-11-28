@@ -23,6 +23,15 @@ struct EntryDraft {
     var counterparty: Persona?
     var direction: FlowDirection?
     var shares: [ShareDraft] = []
+    /// The amount in another currency, when the entry was made in one.
+    var foreignAmountMinor: Int?
+    var foreignCurrencyCode: String?
+    /// `amountMinor` is a guess awaiting the real figure.
+    var isEstimate: Bool = false
+    /// Paid out of the trip's forex balance.
+    var fromForex: Bool = false
+    /// For a forex convert-back: what the forex sold had cost.
+    var forexBookMinor: Int?
 }
 
 /// The only place that writes to the database.
@@ -193,7 +202,12 @@ final class FiniStore {
             paidBy: entry.paidBy,
             counterparty: entry.counterparty,
             direction: entry.direction,
-            shares: entry.liveShares.map { ShareDraft(persona: $0.isMine ? nil : $0.persona, amountMinor: $0.amountMinor) }
+            shares: entry.liveShares.map { ShareDraft(persona: $0.isMine ? nil : $0.persona, amountMinor: $0.amountMinor) },
+            foreignAmountMinor: entry.foreignAmountMinor,
+            foreignCurrencyCode: entry.foreignCurrencyCode,
+            isEstimate: entry.isEstimate,
+            fromForex: entry.fromForex,
+            forexBookMinor: entry.forexBookMinor
         )
     }
 
@@ -207,16 +221,25 @@ final class FiniStore {
         entry.trip = draft.trip
         entry.directionRaw = draft.direction?.rawValue
         entry.counterparty = draft.kind == .settlement ? draft.counterparty : nil
+        entry.foreignAmountMinor = draft.foreignAmountMinor
+        entry.foreignCurrencyCode = draft.foreignAmountMinor == nil ? nil : draft.foreignCurrencyCode
+        entry.isEstimate = draft.isEstimate
+        entry.forexBookMinor = draft.kind == .forex ? draft.forexBookMinor : nil
 
+        // An expense has exactly one source: forex, the bank, a card, or a person.
         switch draft.kind {
         case .expense:
-            entry.paidBy = draft.paidBy
+            // Forex belongs to a trip, so it needs one.
+            entry.fromForex = draft.fromForex && draft.trip != nil
+            entry.paidBy = entry.fromForex ? nil : draft.paidBy
             // Someone else's payment never touches the user's card.
-            entry.card = draft.paidBy == nil ? draft.card : nil
+            entry.card = (entry.paidBy == nil && !entry.fromForex) ? draft.card : nil
         case .cardPayment:
+            entry.fromForex = false
             entry.paidBy = nil
             entry.card = draft.card
-        case .income, .settlement, .adjustment:
+        case .income, .settlement, .adjustment, .forex:
+            entry.fromForex = false
             entry.paidBy = nil
             entry.card = nil
         }
@@ -238,7 +261,8 @@ final class FiniStore {
     @discardableResult
     func addRule(
         title: String, kind: EntryKind, amountMinor: Int, frequency: Frequency, interval: Int = 1,
-        start: DayKey, end: DayKey? = nil, category: SpendCategory? = nil, card: CreditCard? = nil
+        start: DayKey, end: DayKey? = nil, category: SpendCategory? = nil, card: CreditCard? = nil,
+        isVariable: Bool = false
     ) -> RecurringRule {
         let rule = RecurringRule(
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -246,6 +270,7 @@ final class FiniStore {
             startDayKey: start.value, endDayKey: end?.value,
             category: category, card: kind == .expense ? card : nil
         )
+        rule.isVariable = isVariable
         context.insert(rule)
         save()
         return rule
@@ -359,13 +384,14 @@ final class FiniStore {
     @discardableResult
     func addTrip(
         name: String, emoji: String = "", start: DayKey, end: DayKey? = nil, budgetMinor: Int? = nil,
-        members: [Persona] = []
+        members: [Persona] = [], currencyCode: String? = nil
     ) -> Trip {
         let trip = Trip(
             name: name.trimmingCharacters(in: .whitespacesAndNewlines), emoji: emoji,
             startDayKey: start.value, endDayKey: end?.value, budgetMinor: budgetMinor
         )
         context.insert(trip)
+        trip.currencyCode = currencyCode
         trip.members = members
         save()
         return trip
@@ -383,9 +409,92 @@ final class FiniStore {
         save()
     }
 
-    func deleteTrip(_ trip: Trip) {
+    /// Removes the trip, unless it still holds forex: that money would become
+    /// invisible. Convert it back (or spend it) first. Returns whether it was deleted.
+    @discardableResult
+    func deleteTrip(_ trip: Trip) -> Bool {
+        guard forexStatus(for: trip).balanceForeign == 0 else { return false }
         softDelete(trip)
         save()
+        return true
+    }
+
+    // MARK: - Forex
+
+    /// The trip's forex position. Pass `excluding` when working out what an
+    /// entry being edited can draw on.
+    func forexStatus(for trip: Trip, excluding entry: LedgerEntry? = nil) -> ForexStatus {
+        let snapshots = liveEntries()
+            .filter { $0.trip?.id == trip.id && $0.id != entry?.id }
+            .map(\.snapshot)
+        return Forex.status(entries: snapshots)
+    }
+
+    /// Records buying forex for a trip: the rupees paid and the foreign
+    /// currency received. Charges are simply inside the difference.
+    @discardableResult
+    func buyForex(for trip: Trip, paidMinor: Int, receivedForeignMinor: Int, day: DayKey) -> LedgerEntry {
+        addEntry(EntryDraft(
+            kind: .forex, amountMinor: paidMinor, day: day, title: "Bought forex",
+            trip: trip, direction: .outflow,
+            foreignAmountMinor: receivedForeignMinor, foreignCurrencyCode: trip.currencyCode
+        ))
+    }
+
+    /// Records converting forex back: the foreign currency sold and the rupees
+    /// received. Returns nil if the trip doesn't hold that much.
+    @discardableResult
+    func convertForexBack(for trip: Trip, foreignMinor: Int, receivedMinor: Int, day: DayKey) -> LedgerEntry? {
+        let status = forexStatus(for: trip)
+        guard foreignMinor > 0, foreignMinor <= status.balanceForeign else { return nil }
+        return addEntry(EntryDraft(
+            kind: .forex, amountMinor: receivedMinor, day: day, title: "Converted forex back",
+            trip: trip, direction: .inflow,
+            foreignAmountMinor: foreignMinor, foreignCurrencyCode: trip.currencyCode,
+            forexBookMinor: Forex.bookValue(
+                of: foreignMinor, balanceForeign: status.balanceForeign, bookValue: status.bookValue
+            )
+        ))
+    }
+
+    // MARK: - Estimates
+
+    /// Replaces an estimated amount with what really moved.
+    /// Split shares keep their proportions. For a rule whose amount varies,
+    /// the newest confirmed figure becomes the next estimate.
+    func confirm(_ entry: LedgerEntry, amountMinor: Int) {
+        let shares = entry.liveShares
+        if !shares.isEmpty, amountMinor != entry.amountMinor {
+            let scaled = SplitCalculator.rescale(
+                shares.map { Share(personaID: $0.isMine ? nil : $0.persona?.id, amount: $0.amountMinor) },
+                to: amountMinor
+            )
+            for (row, share) in zip(shares, scaled) {
+                row.amountMinor = share.amount
+                touch(row)
+            }
+        }
+        entry.amountMinor = amountMinor
+        entry.isEstimate = false
+        touch(entry)
+
+        if let rule = entry.recurringRule, rule.isLive, rule.isVariable {
+            let newest = liveEntries()
+                .filter { $0.recurringRule?.id == rule.id }
+                .map(\.dayKey).max()
+            if newest == entry.dayKey {
+                rule.amountMinor = amountMinor
+                touch(rule)
+            }
+        }
+        save()
+    }
+
+    /// Entries still waiting for their real amount, oldest first.
+    func entriesToConfirm(through today: DayKey) -> [LedgerEntry] {
+        liveEntries()
+            .filter { $0.isEstimate && $0.dayKey <= today.value }
+            .sorted { $0.dayKey < $1.dayKey }
     }
 
     /// The trip a new entry on `day` should default to: the most recently
@@ -460,6 +569,10 @@ enum Calc {
 
     static func tripSummary(_ trip: Trip, entries: [LedgerEntry]) -> TripSummary {
         TripSummarizer.summary(entries: entries.filter { $0.trip?.id == trip.id }.map(\.snapshot))
+    }
+
+    static func forexStatus(_ trip: Trip, entries: [LedgerEntry], excluding: LedgerEntry? = nil) -> ForexStatus {
+        Forex.status(entries: entries.filter { $0.trip?.id == trip.id && $0.id != excluding?.id }.map(\.snapshot))
     }
 }
 

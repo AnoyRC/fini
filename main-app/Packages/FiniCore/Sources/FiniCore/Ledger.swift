@@ -2,6 +2,9 @@ import Foundation
 
 public enum EntryKind: String, Codable, Sendable, CaseIterable {
     case expense, income, cardPayment, settlement, adjustment
+    /// Money moving between the bank and a trip's forex balance.
+    /// `.outflow` buys forex; `.inflow` converts it back.
+    case forex
 }
 
 /// Which way money moves for settlements and adjustments.
@@ -39,6 +42,13 @@ public struct EntrySnapshot: Identifiable, Hashable, Sendable {
     /// Set when a recurring rule posted this entry.
     public var ruleID: UUID?
     public var shares: [Share]
+    /// An expense paid out of its trip's forex balance, not the bank or a card.
+    public var fromForex: Bool
+    /// The amount in the foreign currency's own minor units, when there is one.
+    /// `amount` is always the home-currency value.
+    public var foreignAmount: Int?
+    /// For a convert-back: what the forex being sold had cost, in home currency.
+    public var forexBook: Int?
 
     public init(
         id: UUID = UUID(),
@@ -52,7 +62,10 @@ public struct EntrySnapshot: Identifiable, Hashable, Sendable {
         counterpartyID: UUID? = nil,
         direction: FlowDirection? = nil,
         ruleID: UUID? = nil,
-        shares: [Share] = []
+        shares: [Share] = [],
+        fromForex: Bool = false,
+        foreignAmount: Int? = nil,
+        forexBook: Int? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -66,6 +79,9 @@ public struct EntrySnapshot: Identifiable, Hashable, Sendable {
         self.direction = direction
         self.ruleID = ruleID
         self.shares = shares
+        self.fromForex = fromForex
+        self.foreignAmount = foreignAmount
+        self.forexBook = forexBook
     }
 }
 
@@ -84,12 +100,13 @@ extension EntrySnapshot {
     public var bankDelta: Int {
         switch kind {
         case .expense:
-            return (isPaidByMe && cardID == nil) ? -amount : 0
+            // Forex was already paid for when it was bought.
+            return (isPaidByMe && cardID == nil && !fromForex) ? -amount : 0
         case .income:
             return amount
         case .cardPayment:
             return -amount
-        case .settlement, .adjustment:
+        case .settlement, .adjustment, .forex:
             return direction == .inflow ? amount : -amount
         }
     }
@@ -98,7 +115,7 @@ extension EntrySnapshot {
     public func cardDelta(for card: UUID) -> Int {
         guard cardID == card else { return 0 }
         switch kind {
-        case .expense: return isPaidByMe ? amount : 0
+        case .expense: return (isPaidByMe && !fromForex) ? amount : 0
         case .cardPayment: return -amount
         default: return 0
         }
@@ -190,5 +207,23 @@ public enum SplitCalculator {
     /// Shares are valid when none is negative and they add up to the total exactly.
     public static func isValid(total: Int, shares: [Share]) -> Bool {
         !shares.isEmpty && shares.allSatisfy { $0.amount >= 0 } && unassigned(total: total, shares: shares) == 0
+    }
+
+    /// Scales shares in proportion so they add up to `newTotal` exactly.
+    /// Used when the total changes (an estimate is confirmed) or when shares
+    /// typed in one currency are stored in another. Rounding leftovers go to
+    /// the user's own share if there is one, otherwise to the first share.
+    public static func rescale(_ shares: [Share], to newTotal: Int) -> [Share] {
+        let oldTotal = shares.reduce(0) { $0 + $1.amount }
+        guard !shares.isEmpty, oldTotal > 0, newTotal >= 0 else { return shares }
+        var result = shares.map { share -> Share in
+            Share(personaID: share.personaID, amount: (share.amount * newTotal + oldTotal / 2) / oldTotal)
+        }
+        let drift = newTotal - result.reduce(0) { $0 + $1.amount }
+        if drift != 0 {
+            let index = result.firstIndex { $0.personaID == nil } ?? 0
+            result[index].amount += drift
+        }
+        return result
     }
 }

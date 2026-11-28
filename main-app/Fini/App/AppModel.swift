@@ -43,12 +43,18 @@ enum EntryEditorMode {
 enum AppSheet: Identifiable {
     case entry(EntryEditorMode)
     case hub
+    /// Enter the real amount for one estimate.
+    case confirm(LedgerEntry)
+    /// The list of everything still to confirm.
+    case pending
 
     var id: String {
         switch self {
         case .entry(.new): "entry-new"
         case .entry(.edit(let entry)): "entry-\(entry.id.uuidString)"
         case .hub: "hub"
+        case .confirm(let entry): "confirm-\(entry.id.uuidString)"
+        case .pending: "pending"
         }
     }
 }

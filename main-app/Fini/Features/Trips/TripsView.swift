@@ -128,10 +128,20 @@ struct TripDetailView: View {
     @State private var showsEdit = false
     @State private var editor: EditorRequest?
     @State private var settling: Persona?
+    @State private var confirming: LedgerEntry?
+    @State private var showsBuyForex = false
+    @State private var showsConvertForex = false
+
+    /// The trip's own currency, when it has one.
+    private var foreignCode: String? {
+        guard let code = trip.currencyCode, code != currency else { return nil }
+        return code
+    }
 
     var body: some View {
         let tripEntries = entries.filter { $0.trip?.id == trip.id }
         let summary = TripSummarizer.summary(entries: tripEntries.map(\.snapshot))
+        let forex = Forex.status(entries: tripEntries.map(\.snapshot))
         let isOver = (trip.endDayKey ?? Int.max) < today.key.value
         let isRunning = trip.covers(today.key)
 
@@ -159,6 +169,14 @@ struct TripDetailView: View {
                 MeterBar(
                     fraction: Double(summary.total) / Double(budget),
                     tint: summary.total > budget ? Theme.accent : Color(hex: "3E9BFF")
+                )
+            }
+
+            if let code = foreignCode {
+                ForexPanel(
+                    status: forex, foreignCode: code,
+                    onBuy: { showsBuyForex = true },
+                    onConvert: { showsConvertForex = true }
                 )
             }
 
@@ -194,6 +212,19 @@ struct TripDetailView: View {
         }
         .sheet(item: $settling) { persona in
             SettleSheet(persona: persona, balance: summary.balances[persona.id] ?? 0, trip: trip)
+        }
+        .sheet(item: $confirming) { entry in
+            ConfirmAmountSheet(entry: entry)
+        }
+        .sheet(isPresented: $showsBuyForex) {
+            if let code = foreignCode {
+                BuyForexSheet(trip: trip, foreignCode: code)
+            }
+        }
+        .sheet(isPresented: $showsConvertForex) {
+            if let code = foreignCode {
+                ConvertForexSheet(trip: trip, status: forex, foreignCode: code)
+            }
         }
     }
 
@@ -266,9 +297,17 @@ struct TripDetailView: View {
                     EntryRow(entry: entry, showsDay: true)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if entry.kind == .expense { editor = EditorRequest(mode: .edit(entry)) }
+                            guard entry.kind == .expense else { return }
+                            if entry.isEstimate {
+                                confirming = entry
+                            } else {
+                                editor = EditorRequest(mode: .edit(entry))
+                            }
                         }
                         .contextMenu {
+                            if entry.kind == .expense {
+                                Button("Edit", systemImage: "pencil") { editor = EditorRequest(mode: .edit(entry)) }
+                            }
                             Button("Delete", systemImage: "trash", role: .destructive) {
                                 store.deleteEntry(entry)
                             }
@@ -291,9 +330,12 @@ struct TripFormSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @Query(filter: Persona.live, sort: \Persona.createdAt) private var personas: [Persona]
+    @Query(filter: LedgerEntry.live) private var entries: [LedgerEntry]
 
     @State private var name = ""
     @State private var emoji = ""
+    /// Empty means the home currency.
+    @State private var currencyCode = ""
     @State private var start = DayKey(date: .now)
     @State private var hasEnd = false
     @State private var end = DayKey(date: .now)
@@ -314,6 +356,28 @@ struct TripFormSheet: View {
                 TextFieldRow(title: "Name", placeholder: "Goa weekend", text: $name)
                 RowDivider()
                 TextFieldRow(title: "Emoji", placeholder: "Optional", text: $emoji)
+            }
+
+            FieldGroup(footer: currencyNote) {
+                FieldRow(title: "Spending currency") {
+                    Picker("Spending currency", selection: $currencyCode) {
+                        Text("\(currency) · home").tag("")
+                        Section {
+                            ForEach(CurrencyList.popular(excluding: currency), id: \.self) { code in
+                                Text(CurrencyList.label(code)).tag(code)
+                            }
+                        }
+                        Section {
+                            ForEach(CurrencyList.others(excluding: currency), id: \.self) { code in
+                                Text(CurrencyList.label(code)).tag(code)
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .tint(Theme.textPrimary)
+                    .disabled(currencyIsLocked)
+                }
             }
 
             FieldGroup(footer: "While the trip is on, new expenses are filed under it and split with its people by default. You can change either on any expense.") {
@@ -369,8 +433,16 @@ struct TripFormSheet: View {
                 .frame(minHeight: 52)
             }
 
-            if trip != nil {
-                DestructiveButton(title: "Delete trip") { confirmsDelete = true }
+            if let trip {
+                let held = Calc.forexStatus(trip, entries: entries).balanceForeign
+                if held != 0, let code = trip.currencyCode {
+                    Text("This trip still holds \(Money.format(minor: held, currencyCode: code)) of forex. Convert it back from the trip's page before deleting the trip, so that money isn't lost track of.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, Theme.Space.s)
+                } else {
+                    DestructiveButton(title: "Delete trip") { confirmsDelete = true }
+                }
             }
         }
         .onAppear(perform: load)
@@ -388,12 +460,31 @@ struct TripFormSheet: View {
         }
     }
 
+    /// A trip's currency can't change once entries have been made in it.
+    private var currencyIsLocked: Bool {
+        guard let trip else { return false }
+        return entries.contains {
+            $0.trip?.id == trip.id && ($0.foreignAmountMinor != nil || $0.kind == .forex)
+        }
+    }
+
+    private var currencyNote: String {
+        if currencyIsLocked {
+            return "The currency is fixed because this trip already has entries in it."
+        }
+        if currencyCode.isEmpty {
+            return "Going abroad? Pick the currency you'll spend in, and you can track forex on the trip."
+        }
+        return "Trip expenses are typed in \(currencyCode). After starting, buy forex from the trip's page; it's kept apart from what's left this month."
+    }
+
     private func load() {
         guard !didLoad else { return }
         didLoad = true
         if let trip {
             name = trip.name
             emoji = trip.emoji
+            currencyCode = trip.currencyCode ?? ""
             start = DayKey(trip.startDayKey)
             hasEnd = trip.endDayKey != nil
             end = trip.endDayKey.map { DayKey($0) } ?? start.adding(days: 3)
@@ -425,11 +516,15 @@ struct TripFormSheet: View {
                 $0.endDayKey = endDay?.value
                 $0.budgetMinor = budget > 0 ? budget : nil
                 $0.members = members
+                if !currencyIsLocked {
+                    $0.currencyCode = currencyCode.isEmpty ? nil : currencyCode
+                }
             }
         } else {
             store.addTrip(
                 name: name, emoji: emoji, start: start, end: endDay,
-                budgetMinor: budget > 0 ? budget : nil, members: members
+                budgetMinor: budget > 0 ? budget : nil, members: members,
+                currencyCode: currencyCode.isEmpty ? nil : currencyCode
             )
         }
     }

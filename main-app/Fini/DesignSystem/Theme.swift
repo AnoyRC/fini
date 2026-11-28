@@ -94,6 +94,11 @@ extension DayKey {
         date().formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
     }
 
+    /// "28 Nov 2026"
+    var fullDate: String {
+        date().formatted(.dateTime.day().month(.abbreviated).year())
+    }
+
     /// "Nov"
     var monthShort: String {
         date().formatted(.dateTime.month(.abbreviated))
@@ -119,6 +124,28 @@ extension DayKey {
         case 2...: return "in \(days) days"
         default: return "\(-days) days ago"
         }
+    }
+}
+
+/// Currencies for pickers: the ones people most often travel with first.
+enum CurrencyList {
+    static let popular = [
+        "USD", "EUR", "GBP", "AED", "SGD", "THB", "JPY", "AUD", "CAD", "CHF",
+        "MYR", "IDR", "VND", "LKR", "NPR", "CNY", "HKD", "KRW", "TRY", "ZAR", "INR",
+    ]
+
+    static func popular(excluding home: String) -> [String] {
+        popular.filter { $0 != home }
+    }
+
+    static func others(excluding home: String) -> [String] {
+        Locale.commonISOCurrencyCodes.filter { $0 != home && !popular.contains($0) }
+    }
+
+    /// "USD · US Dollar"
+    static func label(_ code: String) -> String {
+        guard let name = Locale.current.localizedString(forCurrencyCode: code) else { return code }
+        return "\(code) · \(name)"
     }
 }
 

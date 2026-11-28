@@ -41,7 +41,9 @@ struct RecurringPoster {
                         day: day,
                         title: rule.title,
                         category: rule.category,
-                        card: rule.card
+                        card: rule.card,
+                        // A rule whose amount varies posts a guess to be confirmed.
+                        isEstimate: rule.isVariable
                     ),
                     rule: rule,
                     occurrenceKey: key

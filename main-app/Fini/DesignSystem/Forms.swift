@@ -148,6 +148,8 @@ struct TextFieldRow: View {
 struct AmountFieldRow: View {
     let title: String
     @Binding var text: String
+    /// Set to show another currency's symbol (a forex amount, say).
+    var currencyCode: String?
 
     @Environment(\.currencyCode) private var currency
     @FocusState private var isFocused: Bool
@@ -155,7 +157,7 @@ struct AmountFieldRow: View {
     var body: some View {
         FieldRow(title: title) {
             HStack(spacing: 3) {
-                Text(Money.symbol(for: currency))
+                Text(Money.symbol(for: currencyCode ?? currency))
                     .foregroundStyle(text.isEmpty ? Theme.textTertiary : Theme.textPrimary)
                 TextField("0", text: $text)
                     .textFieldStyle(.plain)

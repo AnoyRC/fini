@@ -143,7 +143,7 @@ struct RuleRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: Theme.Space.s)
-            Text(rule.kind == .income ? "+\(money(rule.amountMinor, currency))" : money(rule.amountMinor, currency))
+            Text("\(rule.isVariable ? "≈ " : "")\(rule.kind == .income ? "+" : "")\(money(rule.amountMinor, currency))")
                 .font(.body.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(rule.kind == .income ? Theme.positive : Theme.textPrimary)
@@ -156,6 +156,7 @@ struct RuleRow: View {
     private var detail: String {
         if rule.isPaused { return "Paused · \(rule.recurrence.shortSummary)" }
         var parts = [rule.recurrence.shortSummary]
+        if rule.isVariable { parts.append("varies") }
         if let next = rule.recurrence.next(onOrAfter: today.adding(days: 1)) {
             parts.append("next \(next.shortDate)")
         } else {
@@ -189,6 +190,7 @@ struct RuleFormSheet: View {
     @State private var category: SpendCategory?
     @State private var card: CreditCard?
     @State private var isPaused = false
+    @State private var isVariable = false
     @State private var didLoad = false
 
     init(rule: RecurringRule?, kind: EntryKind) {
@@ -212,7 +214,13 @@ struct RuleFormSheet: View {
             FieldGroup {
                 TextFieldRow(title: "Name", placeholder: kind == .income ? "Salary" : "Rent", text: $title)
                 RowDivider()
-                AmountFieldRow(title: "Amount", text: $amountText)
+                AmountFieldRow(title: isVariable ? "Usual amount" : "Amount", text: $amountText)
+            }
+
+            FieldGroup(footer: isVariable
+                ? "On the day, fini adds the usual amount as an estimate and asks you to confirm what really \(kind == .income ? "landed" : "was charged"). The confirmed figure becomes the next estimate."
+                : "Turn this on for a salary paid in another currency, or any amount that differs each time.") {
+                ToggleRow(title: "Amount changes each time", isOn: $isVariable)
             }
 
             FieldGroup(footer: scheduleNote) {
@@ -329,6 +337,7 @@ struct RuleFormSheet: View {
             category = rule.category
             card = rule.card
             isPaused = rule.isPaused
+            isVariable = rule.isVariable
         } else {
             // Default to the first of next month so nothing is back-dated by accident.
             start = today.key.startOfMonth.adding(months: 1)
@@ -349,11 +358,12 @@ struct RuleFormSheet: View {
                 $0.category = category
                 $0.card = card
                 $0.isPaused = isPaused
+                $0.isVariable = isVariable
             }
         } else {
             store.addRule(
                 title: title, kind: kind, amountMinor: amountMinor, frequency: frequency, interval: interval,
-                start: start, end: endDay, category: category, card: card
+                start: start, end: endDay, category: category, card: card, isVariable: isVariable
             )
         }
         RecurringPoster(store: store).run(today: today.key)

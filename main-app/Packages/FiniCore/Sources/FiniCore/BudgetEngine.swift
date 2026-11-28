@@ -87,6 +87,9 @@ public struct BudgetSummary: Equatable, Sendable {
     public var recurringThisCycle: Int
     /// The user's share of this cycle's expenses by category (`nil` = uncategorised).
     public var spendByCategory: [UUID?: Int]
+    /// What the forex currently held on trips cost. Shown for information;
+    /// it is kept separate and is not part of `left`.
+    public var forexHeld: Int
 
     public var peopleNet: Int { owedToMe - iOwe }
 }
@@ -107,6 +110,7 @@ public enum BudgetEngine {
         var incomeThisCycle = 0
         var recurringThisCycle = 0
         var spendByCategory: [UUID?: Int] = [:]
+        var forexHeld = 0
         var postedOccurrences = Set<String>()
 
         for entry in input.entries {
@@ -116,6 +120,7 @@ public enum BudgetEngine {
 
             if entry.day <= today {
                 bank += entry.bankDelta
+                forexHeld += Forex.bookDelta(entry)
                 for card in cardIDs { cardOwed += entry.cardDelta(for: card) }
                 for persona in entry.involvedPersonaIDs where input.personaIDs.contains(persona) {
                     personaBalances[persona, default: 0] += entry.personaDelta(for: persona)
@@ -173,7 +178,8 @@ public enum BudgetEngine {
             spentToday: spentToday,
             incomeThisCycle: incomeThisCycle,
             recurringThisCycle: recurringThisCycle,
-            spendByCategory: spendByCategory
+            spendByCategory: spendByCategory,
+            forexHeld: forexHeld
         )
     }
 
