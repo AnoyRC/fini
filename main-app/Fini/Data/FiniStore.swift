@@ -1,0 +1,500 @@
+import FiniCore
+import Foundation
+import OSLog
+import SwiftData
+
+/// One participant's share while an entry is being edited. `persona == nil` is the user.
+struct ShareDraft: Hashable {
+    var persona: Persona?
+    var amountMinor: Int
+}
+
+/// Everything needed to create or update a ledger entry.
+struct EntryDraft {
+    var kind: EntryKind = .expense
+    var amountMinor: Int = 0
+    var day: DayKey
+    var title: String = ""
+    var note: String = ""
+    var category: SpendCategory?
+    var card: CreditCard?
+    var trip: Trip?
+    var paidBy: Persona?
+    var counterparty: Persona?
+    var direction: FlowDirection?
+    var shares: [ShareDraft] = []
+}
+
+/// The only place that writes to the database.
+///
+/// Every write stamps `updatedAt`, and deletes are soft (`deletedAt` is set,
+/// the row stays), which is what a later server sync needs.
+@MainActor
+@Observable
+final class FiniStore {
+    @ObservationIgnored let context: ModelContext
+    @ObservationIgnored private let log = Logger(subsystem: "app.fini.Fini", category: "store")
+
+    init(context: ModelContext) {
+        self.context = context
+    }
+
+    // MARK: - Basics
+
+    func save() {
+        do {
+            try context.save()
+        } catch {
+            log.error("Save failed: \(error.localizedDescription)")
+        }
+    }
+
+    func touch(_ model: some SyncedModel) {
+        model.updatedAt = .now
+    }
+
+    func softDelete(_ model: some SyncedModel) {
+        let now = Date.now
+        model.deletedAt = now
+        model.updatedAt = now
+    }
+
+    private func fetch<T: PersistentModel>(_ descriptor: FetchDescriptor<T>) -> [T] {
+        do {
+            return try context.fetch(descriptor)
+        } catch {
+            log.error("Fetch failed: \(error.localizedDescription)")
+            return []
+        }
+    }
+
+    // MARK: - Reads
+
+    func liveEntries() -> [LedgerEntry] {
+        fetch(FetchDescriptor(predicate: LedgerEntry.live, sortBy: [SortDescriptor(\.createdAt)]))
+    }
+
+    func liveRules() -> [RecurringRule] {
+        fetch(FetchDescriptor(predicate: RecurringRule.live, sortBy: [SortDescriptor(\.createdAt)]))
+    }
+
+    func liveCards() -> [CreditCard] {
+        fetch(FetchDescriptor(predicate: CreditCard.live, sortBy: [SortDescriptor(\.createdAt)]))
+    }
+
+    func livePersonas() -> [Persona] {
+        fetch(FetchDescriptor(predicate: Persona.live, sortBy: [SortDescriptor(\.createdAt)]))
+    }
+
+    func liveTrips() -> [Trip] {
+        fetch(FetchDescriptor(predicate: Trip.live, sortBy: [SortDescriptor(\.startDayKey, order: .reverse)]))
+    }
+
+    func liveCategories(kind: EntryKind? = nil) -> [SpendCategory] {
+        let all = fetch(FetchDescriptor(predicate: SpendCategory.live, sortBy: [SortDescriptor(\.sortOrder)]))
+        guard let kind else { return all }
+        return all.filter { $0.kind == kind }
+    }
+
+    func existingProfile() -> Profile? {
+        fetch(FetchDescriptor(predicate: Profile.live, sortBy: [SortDescriptor(\.createdAt)])).first
+    }
+
+    // MARK: - Profile
+
+    /// Returns the profile, creating it on first launch.
+    @discardableResult
+    func ensureProfile(today: DayKey) -> Profile {
+        if let profile = existingProfile() { return profile }
+        let profile = Profile(
+            currencyCode: Locale.current.currency?.identifier ?? "USD",
+            openingDayKey: today.value
+        )
+        context.insert(profile)
+        save()
+        return profile
+    }
+
+    func updateProfile(_ profile: Profile, _ change: (Profile) -> Void) {
+        change(profile)
+        touch(profile)
+        save()
+    }
+
+    /// Records the difference between what fini thinks is in the bank and what
+    /// the user says is there, as an adjustment entry.
+    func correctBalance(to targetMinor: Int, today: DayKey) {
+        guard let profile = existingProfile() else { return }
+        let current = Ledger.bankBalance(
+            opening: profile.openingBalanceMinor,
+            entries: liveEntries().map(\.snapshot),
+            through: today
+        )
+        let difference = targetMinor - current
+        guard difference != 0 else { return }
+        addEntry(EntryDraft(
+            kind: .adjustment,
+            amountMinor: abs(difference),
+            day: today,
+            title: "Balance correction",
+            direction: difference > 0 ? .inflow : .outflow
+        ))
+    }
+
+    // MARK: - Categories
+
+    func seedCategoriesIfNeeded() {
+        var descriptor = FetchDescriptor<SpendCategory>()
+        descriptor.fetchLimit = 1
+        guard fetch(descriptor).isEmpty else { return }
+        for (index, seed) in DefaultCategories.all.enumerated() {
+            context.insert(SpendCategory(
+                name: seed.name, symbol: seed.symbol, colorHex: seed.colorHex, kind: seed.kind, sortOrder: index
+            ))
+        }
+        save()
+    }
+
+    // MARK: - Entries
+
+    @discardableResult
+    func addEntry(_ draft: EntryDraft, rule: RecurringRule? = nil, occurrenceKey: String? = nil) -> LedgerEntry {
+        let entry = LedgerEntry(kind: draft.kind, amountMinor: draft.amountMinor, dayKey: draft.day.value)
+        context.insert(entry)
+        apply(draft, to: entry)
+        entry.recurringRule = rule
+        entry.occurrenceKey = occurrenceKey
+        save()
+        return entry
+    }
+
+    func updateEntry(_ entry: LedgerEntry, with draft: EntryDraft) {
+        apply(draft, to: entry)
+        touch(entry)
+        save()
+    }
+
+    func deleteEntry(_ entry: LedgerEntry) {
+        for share in entry.shares where share.isLive { softDelete(share) }
+        softDelete(entry)
+        save()
+    }
+
+    func draft(from entry: LedgerEntry) -> EntryDraft {
+        EntryDraft(
+            kind: entry.kind,
+            amountMinor: entry.amountMinor,
+            day: entry.day,
+            title: entry.title,
+            note: entry.note,
+            category: entry.category,
+            card: entry.card,
+            trip: entry.trip,
+            paidBy: entry.paidBy,
+            counterparty: entry.counterparty,
+            direction: entry.direction,
+            shares: entry.liveShares.map { ShareDraft(persona: $0.isMine ? nil : $0.persona, amountMinor: $0.amountMinor) }
+        )
+    }
+
+    private func apply(_ draft: EntryDraft, to entry: LedgerEntry) {
+        entry.kindRaw = draft.kind.rawValue
+        entry.amountMinor = draft.amountMinor
+        entry.dayKey = draft.day.value
+        entry.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        entry.note = draft.note
+        entry.category = draft.category
+        entry.trip = draft.trip
+        entry.directionRaw = draft.direction?.rawValue
+        entry.counterparty = draft.kind == .settlement ? draft.counterparty : nil
+
+        switch draft.kind {
+        case .expense:
+            entry.paidBy = draft.paidBy
+            // Someone else's payment never touches the user's card.
+            entry.card = draft.paidBy == nil ? draft.card : nil
+        case .cardPayment:
+            entry.paidBy = nil
+            entry.card = draft.card
+        case .income, .settlement, .adjustment:
+            entry.paidBy = nil
+            entry.card = nil
+        }
+
+        for old in entry.shares where old.isLive { softDelete(old) }
+        guard draft.kind == .expense else { return }
+        // A "split" with only the user in it is just an ordinary expense.
+        let onlyMe = draft.shares.count == 1 && draft.shares[0].persona == nil
+        guard !onlyMe else { return }
+        for (index, share) in draft.shares.enumerated() {
+            let row = SplitShare(persona: share.persona, amountMinor: share.amountMinor, sortOrder: index)
+            context.insert(row)
+            row.entry = entry
+        }
+    }
+
+    // MARK: - Recurring rules
+
+    @discardableResult
+    func addRule(
+        title: String, kind: EntryKind, amountMinor: Int, frequency: Frequency, interval: Int = 1,
+        start: DayKey, end: DayKey? = nil, category: SpendCategory? = nil, card: CreditCard? = nil
+    ) -> RecurringRule {
+        let rule = RecurringRule(
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            kind: kind, amountMinor: amountMinor, frequency: frequency, interval: interval,
+            startDayKey: start.value, endDayKey: end?.value,
+            category: category, card: kind == .expense ? card : nil
+        )
+        context.insert(rule)
+        save()
+        return rule
+    }
+
+    func updateRule(_ rule: RecurringRule, _ change: (RecurringRule) -> Void) {
+        change(rule)
+        if rule.kind != .expense { rule.card = nil }
+        touch(rule)
+        save()
+    }
+
+    func setPaused(_ rule: RecurringRule, _ paused: Bool) {
+        rule.isPaused = paused
+        touch(rule)
+        save()
+    }
+
+    /// Removes the rule. Entries it already posted stay in the ledger.
+    func deleteRule(_ rule: RecurringRule) {
+        softDelete(rule)
+        save()
+    }
+
+    // MARK: - Cards
+
+    @discardableResult
+    func addCard(
+        name: String, last4: String = "", limitMinor: Int? = nil, billingDay: Int, dueDay: Int,
+        owedMinor: Int = 0, billedMinor: Int = 0, today: DayKey, colorHex: String = Palette.next(0)
+    ) -> CreditCard {
+        let card = CreditCard(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines), last4: last4, limitMinor: limitMinor,
+            billingDay: billingDay, dueDay: dueDay,
+            openingOwedMinor: owedMinor, openingStatementMinor: min(billedMinor, owedMinor),
+            openingDayKey: today.value, colorHex: colorHex
+        )
+        context.insert(card)
+        save()
+        return card
+    }
+
+    func updateCard(_ card: CreditCard, _ change: (CreditCard) -> Void) {
+        change(card)
+        card.openingStatementMinor = min(card.openingStatementMinor, max(card.openingOwedMinor, 0))
+        touch(card)
+        save()
+    }
+
+    @discardableResult
+    func payCard(_ card: CreditCard, amountMinor: Int, day: DayKey) -> LedgerEntry {
+        addEntry(EntryDraft(kind: .cardPayment, amountMinor: amountMinor, day: day, title: "\(card.name) bill", card: card))
+    }
+
+    /// Removes the card. Recurring bills that were charged to it move to the
+    /// bank, so they keep counting against what's left instead of vanishing.
+    func deleteCard(_ card: CreditCard) {
+        for rule in liveRules() where rule.card?.id == card.id {
+            rule.card = nil
+            touch(rule)
+        }
+        softDelete(card)
+        save()
+    }
+
+    // MARK: - Personas
+
+    @discardableResult
+    func addPersona(name: String, emoji: String = "", colorHex: String? = nil) -> Persona {
+        let count = livePersonas().count
+        let persona = Persona(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            emoji: emoji,
+            colorHex: colorHex ?? Palette.next(count)
+        )
+        context.insert(persona)
+        save()
+        return persona
+    }
+
+    func updatePersona(_ persona: Persona, _ change: (Persona) -> Void) {
+        change(persona)
+        touch(persona)
+        save()
+    }
+
+    func deletePersona(_ persona: Persona) {
+        softDelete(persona)
+        save()
+    }
+
+    /// Records money changing hands with a persona.
+    /// `.inflow` = they paid the user; `.outflow` = the user paid them.
+    @discardableResult
+    func settle(
+        with persona: Persona, amountMinor: Int, direction: FlowDirection, day: DayKey, trip: Trip? = nil
+    ) -> LedgerEntry {
+        addEntry(EntryDraft(
+            kind: .settlement,
+            amountMinor: amountMinor,
+            day: day,
+            title: direction == .inflow ? "\(persona.name) paid you" : "You paid \(persona.name)",
+            trip: trip,
+            counterparty: persona,
+            direction: direction
+        ))
+    }
+
+    // MARK: - Trips
+
+    @discardableResult
+    func addTrip(
+        name: String, emoji: String = "", start: DayKey, end: DayKey? = nil, budgetMinor: Int? = nil,
+        members: [Persona] = []
+    ) -> Trip {
+        let trip = Trip(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines), emoji: emoji,
+            startDayKey: start.value, endDayKey: end?.value, budgetMinor: budgetMinor
+        )
+        context.insert(trip)
+        trip.members = members
+        save()
+        return trip
+    }
+
+    func updateTrip(_ trip: Trip, _ change: (Trip) -> Void) {
+        change(trip)
+        touch(trip)
+        save()
+    }
+
+    func endTrip(_ trip: Trip, on day: DayKey) {
+        trip.endDayKey = max(day.value, trip.startDayKey)
+        touch(trip)
+        save()
+    }
+
+    func deleteTrip(_ trip: Trip) {
+        softDelete(trip)
+        save()
+    }
+
+    /// The trip a new entry on `day` should default to: the most recently
+    /// started live trip that covers the day.
+    func activeTrip(on day: DayKey) -> Trip? {
+        liveTrips().filter { $0.covers(day) }.max { $0.startDayKey < $1.startDayKey }
+    }
+
+    // MARK: - Calculations
+
+    func budgetSummary(today: DayKey) -> BudgetSummary {
+        Calc.budget(
+            profile: existingProfile(), entries: liveEntries(), rules: liveRules(),
+            cards: liveCards(), personas: livePersonas(), today: today
+        )
+    }
+
+    /// Wipes every row from this device ("Erase all data" in Settings).
+    /// Once sync exists this will also need to tell the server.
+    ///
+    /// Rows are deleted one by one: SwiftData's batch delete refuses models
+    /// whose relationships have inverses (split shares, trip members).
+    func eraseEverything() {
+        do {
+            try deleteAll(LedgerEntry.self) // cascades to its split shares
+            try deleteAll(SplitShare.self)
+            try deleteAll(RecurringRule.self)
+            try deleteAll(Trip.self)
+            try deleteAll(CreditCard.self)
+            try deleteAll(Persona.self)
+            try deleteAll(SpendCategory.self)
+            try deleteAll(Profile.self)
+            try context.save()
+        } catch {
+            log.error("Erase failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func deleteAll<T: PersistentModel>(_ type: T.Type) throws {
+        for object in try context.fetch(FetchDescriptor<T>()) {
+            context.delete(object)
+        }
+    }
+}
+
+/// Calculations over fetched models. Views call these with `@Query` results.
+enum Calc {
+    static func budget(
+        profile: Profile?, entries: [LedgerEntry], rules: [RecurringRule], cards: [CreditCard],
+        personas: [Persona], today: DayKey
+    ) -> BudgetSummary {
+        BudgetEngine.summary(BudgetInput(
+            openingBalance: profile?.openingBalanceMinor ?? 0,
+            cycleStartDay: profile?.cycleStartDay ?? 1,
+            today: today,
+            entries: entries.map(\.snapshot),
+            rules: rules.map(\.snapshot),
+            cards: cards.map(\.snapshot),
+            personaIDs: Set(personas.map(\.id))
+        ))
+    }
+
+    static func cardStatus(_ card: CreditCard, entries: [LedgerEntry], today: DayKey) -> CardStatus {
+        let mine = entries.filter { $0.card?.id == card.id }.map(\.snapshot)
+        return CardCycle.status(card: card.snapshot, entries: mine, today: today)
+    }
+
+    /// What each persona owes the user (negative = the user owes them).
+    static func personaBalances(entries: [LedgerEntry], today: DayKey) -> [UUID: Int] {
+        Ledger.personaBalances(entries: entries.map(\.snapshot), through: today)
+    }
+
+    static func tripSummary(_ trip: Trip, entries: [LedgerEntry]) -> TripSummary {
+        TripSummarizer.summary(entries: entries.filter { $0.trip?.id == trip.id }.map(\.snapshot))
+    }
+}
+
+/// Colours handed out to new personas and cards, in order.
+enum Palette {
+    static let all = ["3E9BFF", "F5A524", "46C46E", "A66BFF", "FF6FB1", "23C4C4", "FF8A3D", "E5484D"]
+
+    static func next(_ index: Int) -> String {
+        all[((index % all.count) + all.count) % all.count]
+    }
+}
+
+struct CategorySeed {
+    let name: String
+    let symbol: String
+    let colorHex: String
+    let kind: EntryKind
+}
+
+enum DefaultCategories {
+    static let all: [CategorySeed] = [
+        CategorySeed(name: "Food", symbol: "fork.knife", colorHex: "FF8A3D", kind: .expense),
+        CategorySeed(name: "Groceries", symbol: "cart.fill", colorHex: "46C46E", kind: .expense),
+        CategorySeed(name: "Transport", symbol: "car.fill", colorHex: "3E9BFF", kind: .expense),
+        CategorySeed(name: "Shopping", symbol: "bag.fill", colorHex: "FF6FB1", kind: .expense),
+        CategorySeed(name: "Bills", symbol: "bolt.fill", colorHex: "F5A524", kind: .expense),
+        CategorySeed(name: "Home", symbol: "house.fill", colorHex: "A66BFF", kind: .expense),
+        CategorySeed(name: "Fun", symbol: "gamecontroller.fill", colorHex: "E5484D", kind: .expense),
+        CategorySeed(name: "Health", symbol: "cross.case.fill", colorHex: "23C4C4", kind: .expense),
+        CategorySeed(name: "Travel", symbol: "airplane", colorHex: "3E9BFF", kind: .expense),
+        CategorySeed(name: "Subscriptions", symbol: "repeat", colorHex: "A66BFF", kind: .expense),
+        CategorySeed(name: "Other", symbol: "square.grid.2x2.fill", colorHex: "8A8A8E", kind: .expense),
+        CategorySeed(name: "Salary", symbol: "banknote.fill", colorHex: "46C46E", kind: .income),
+        CategorySeed(name: "Freelance", symbol: "laptopcomputer", colorHex: "3E9BFF", kind: .income),
+        CategorySeed(name: "Gift", symbol: "gift.fill", colorHex: "FF6FB1", kind: .income),
+        CategorySeed(name: "Other income", symbol: "plus.circle.fill", colorHex: "8A8A8E", kind: .income),
+    ]
+}

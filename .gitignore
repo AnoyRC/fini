@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcresult
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# Node (server, added later)
+node_modules/
+.env
+.env.*
+!.env.example
+
+# Claude Code local settings
+.claude/settings.local.json
