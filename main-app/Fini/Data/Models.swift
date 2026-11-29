@@ -2,9 +2,10 @@ import FiniCore
 import Foundation
 import SwiftData
 
-// Every model carries the same four sync fields: a stable `id`, `createdAt`,
-// `updatedAt`, and `deletedAt` for soft deletion. Nothing is hard-deleted, so a
-// later server sync can exchange "rows changed since X".
+// Every model carries the same sync fields: a stable `id`, `createdAt`,
+// `updatedAt`, `deletedAt` for soft deletion, and `isSynced`. Nothing is
+// hard-deleted, so fini Pro sync can exchange "rows changed since X".
+// Stamps are kept to whole milliseconds, the precision they travel in.
 //
 // Enums are stored as raw strings and days as `yyyymmdd` integers.
 //
@@ -14,8 +15,13 @@ import SwiftData
 
 protocol SyncedModel: AnyObject {
     var id: UUID { get }
+    var createdAt: Date { get set }
     var updatedAt: Date { get set }
     var deletedAt: Date? { get set }
+    /// False while the row has a change the server hasn't taken yet. False is
+    /// deliberately the "needs sending" value: rows saved before this
+    /// property existed open as false, so they are all sent.
+    var isSynced: Bool { get set }
 }
 
 extension SyncedModel {
@@ -28,6 +34,8 @@ final class Profile: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var displayName: String
     var currencyCode: String
@@ -40,8 +48,9 @@ final class Profile: SyncedModel {
 
     init(currencyCode: String, openingDayKey: Int) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.displayName = ""
         self.currencyCode = currencyCode
         self.openingBalanceMinor = 0
@@ -57,6 +66,8 @@ final class SpendCategory: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var name: String
     /// SF Symbol name.
@@ -69,8 +80,9 @@ final class SpendCategory: SyncedModel {
 
     init(name: String, symbol: String, colorHex: String, kind: EntryKind, sortOrder: Int) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.name = name
         self.symbol = symbol
         self.colorHex = colorHex
@@ -88,6 +100,8 @@ final class Persona: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var name: String
     var emoji: String
@@ -97,8 +111,9 @@ final class Persona: SyncedModel {
 
     init(name: String, emoji: String, colorHex: String) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.name = name
         self.emoji = emoji
         self.colorHex = colorHex
@@ -113,6 +128,8 @@ final class CreditCard: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var name: String
     var last4: String
@@ -134,8 +151,9 @@ final class CreditCard: SyncedModel {
         openingOwedMinor: Int = 0, openingStatementMinor: Int = 0, openingDayKey: Int, colorHex: String
     ) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.name = name
         self.last4 = last4
         self.limitMinor = limitMinor
@@ -155,6 +173,8 @@ final class Trip: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var name: String
     var emoji: String
@@ -169,8 +189,9 @@ final class Trip: SyncedModel {
 
     init(name: String, emoji: String, startDayKey: Int, endDayKey: Int? = nil, budgetMinor: Int? = nil) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.name = name
         self.emoji = emoji
         self.startDayKey = startDayKey
@@ -195,6 +216,8 @@ final class RecurringRule: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var title: String
     /// `income` or `expense`.
@@ -220,8 +243,9 @@ final class RecurringRule: SyncedModel {
         startDayKey: Int, endDayKey: Int? = nil, category: SpendCategory? = nil, card: CreditCard? = nil
     ) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.title = title
         self.kindRaw = kind.rawValue
         self.amountMinor = amountMinor
@@ -251,6 +275,8 @@ final class LedgerEntry: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var kindRaw: String
     /// Always positive. `kind` and `direction` decide what it does.
@@ -286,8 +312,9 @@ final class LedgerEntry: SyncedModel {
 
     init(kind: EntryKind, amountMinor: Int, dayKey: Int, title: String = "") {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.kindRaw = kind.rawValue
         self.amountMinor = amountMinor
         self.dayKey = dayKey
@@ -309,6 +336,8 @@ final class SplitShare: SyncedModel {
     var createdAt: Date
     var updatedAt: Date
     var deletedAt: Date?
+    /// False while this row has a change the server hasn't taken yet.
+    var isSynced: Bool = false
 
     var entry: LedgerEntry?
     /// True for the user's own share; then `persona` is `nil`.
@@ -319,8 +348,9 @@ final class SplitShare: SyncedModel {
 
     init(persona: Persona?, amountMinor: Int, sortOrder: Int) {
         self.id = UUID()
-        self.createdAt = .now
-        self.updatedAt = .now
+        let now = SyncStamp.rounded(.now)
+        self.createdAt = now
+        self.updatedAt = now
         self.isMine = persona == nil
         self.persona = persona
         self.amountMinor = amountMinor

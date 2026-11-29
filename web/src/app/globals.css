@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+@theme inline {
+  /* The system face first, so the page reads like the app on Apple devices;
+     Inter Tight is bundled for everything else. */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--font-inter-tight), "Helvetica Neue", Arial, sans-serif;
+  --color-coral: #e5484d;
+  --color-app: #111112;
+}
+
+:root {
+  /* The page is designed light, like a sheet of paper, whatever the device is set to. */
+  color-scheme: light;
+}
+
+html {
+  background: #ffffff;
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: #ffffff;
+  color: #000000;
+  overflow-x: clip;
+}
+
+::selection {
+  background: var(--color-coral);
+  color: #ffffff;
+}
+
+/* ---------- Type ---------- */
+
+.display {
+  font-size: clamp(2.375rem, 7.4vw, 6rem);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.statement {
+  font-size: clamp(1.75rem, 5.4vw, 4.875rem);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+/* A small picture set into a line of the headline, sized by the type around it. */
+.glyph {
+  display: inline-block;
+  height: 0.74em;
+  width: auto;
+  /* The word before a glyph brings its own space; the word after doesn't. */
+  margin-inline: 0.02em 0.2em;
+  vertical-align: -0.07em;
+}
+
+/* ---------- The phone ---------- */
+
+.phone {
+  --w: min(72vw, 372px);
+  width: var(--w);
+  padding: calc(var(--w) * 0.032);
+  border-radius: calc(var(--w) * 0.17);
+  background: #0b0b0c;
+  box-shadow:
+    inset 0 0 0 1.5px rgb(255 255 255 / 0.16),
+    0 0 0 1px rgb(0 0 0 / 0.5),
+    0 50px 90px -40px rgb(0 0 0 / 0.45);
+}
+
+.phone-screen {
+  aspect-ratio: 1206 / 2622;
+  overflow: hidden;
+  border-radius: calc(var(--w) * 0.14);
+  background: var(--color-app);
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(0.4em);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(229 72 77 / 0.45);
+  }
+  60% {
+    box-shadow: 0 0 0 0.5em rgb(229 72 77 / 0);
+  }
+}
+
+@keyframes word-in {
+  from {
+    opacity: 0.14;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes phone-in {
+  from {
+    transform: translateY(9%) scale(0.93);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rise {
+    animation: rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--order, 0) * 90ms);
+  }
+
+  .pulse {
+    animation: pulse 2.4s ease-out infinite;
+  }
+
+  /* Where the browser can tie animation to scrolling, the big statements
+     darken a word at a time as they come up the screen, and the phone
+     settles into its card. Everywhere else they are simply there. */
+  @supports (animation-timeline: view()) {
+    .statement {
+      view-timeline-name: --statement;
+      view-timeline-axis: block;
+    }
+
+    .statement .word {
+      animation: word-in linear both;
+      animation-timeline: --statement;
+      animation-range: cover calc(5% + 27% * var(--at)) cover calc(12% + 27% * var(--at));
+    }
+
+    .phone {
+      animation: phone-in linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 42%;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+@media print {
+  .rise,
+  .statement .word,
+  .phone {
+    animation: none;
+  }
+}

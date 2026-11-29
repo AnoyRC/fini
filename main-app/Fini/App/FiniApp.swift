@@ -9,6 +9,9 @@ struct FiniApp: App {
     @State private var store: FiniStore
     @State private var today: Today
     @State private var app: AppModel
+    @State private var account: AccountModel
+    @State private var pro: ProModel
+    @State private var sync: SyncEngine
 
     init() {
         let log = Logger(subsystem: "app.fini.Fini", category: "launch")
@@ -33,6 +36,9 @@ struct FiniApp: App {
         let today = Today()
 
         if LaunchOptions.reset { store.eraseEverything() }
+        // A store made before sync existed: give its profile and default
+        // categories the IDs every device uses for them.
+        store.adoptDerivedIDsIfNeverSynced()
         store.seedCategoriesIfNeeded()
         store.ensureProfile(today: today.key)
         #if DEBUG
@@ -43,7 +49,42 @@ struct FiniApp: App {
         let app = AppModel(today: today.key)
         app.storageIsTemporary = storageIsTemporary
 
+        // The account is optional and never holds launch up: a saved session is
+        // read from the Keychain here, and the server is only asked later.
+        let account = AccountModel(
+            config: .fromBundle(),
+            store: LaunchOptions.inMemory ? MemorySessionStore() : KeychainSessionStore()
+        )
+
+        // fini Pro. RevenueCat starts under the signed-in account, if there is
+        // one, so purchases are filed under it from the first moment.
+        let linkedUserID = account.user?.id
+        let pro = ProModel(
+            client: RevenueCatClient.start(apiKey: account.config.revenueCatKey, appUserID: linkedUserID),
+            account: account,
+            linkedUserID: linkedUserID
+        )
+
+        // fini Pro sync. Rounds start by themselves only in the running app:
+        // never under unit tests, which must not touch the network.
+        let sync = SyncEngine(
+            store: store,
+            server: HTTPSyncServer(account: account),
+            bindings: LaunchOptions.inMemory ? MemorySyncBindingStore() : DefaultsSyncBindingStore(),
+            account: account,
+            automatic: !LaunchOptions.isRunningTests,
+            storeIsReal: !storageIsTemporary,
+            afterApply: { [store, today] in
+                RecurringPoster(store: store).run(today: today.key)
+                NotificationScheduler.shared.refresh(store: store, today: today.key)
+            }
+        )
+        if LaunchOptions.reset { sync.storeErased() }
+
         _store = State(initialValue: store)
+        _sync = State(initialValue: sync)
+        _account = State(initialValue: account)
+        _pro = State(initialValue: pro)
         _today = State(initialValue: today)
         _app = State(initialValue: app)
     }
@@ -54,6 +95,9 @@ struct FiniApp: App {
                 .environment(store)
                 .environment(today)
                 .environment(app)
+                .environment(account)
+                .environment(pro)
+                .environment(sync)
                 .modelContainer(container)
                 #if os(macOS)
                 .frame(minWidth: 760, minHeight: 600)

@@ -2,18 +2,34 @@ import FiniCore
 import SwiftData
 import SwiftUI
 
-/// First-run setup: currency, bank balance, income, and regular bills.
-/// Every step can be skipped; everything can be changed later.
+/// First-run setup: an optional account, an optional look at fini Pro, then
+/// currency, bank balance, income and regular bills. Every step can be
+/// skipped; everything can be changed later.
 struct OnboardingView: View {
     let profile: Profile
 
     @Environment(FiniStore.self) private var store
     @Environment(Today.self) private var today
+    @Environment(AccountModel.self) private var account
+    @Environment(ProModel.self) private var pro
 
     @Query(filter: RecurringRule.live, sort: \RecurringRule.createdAt) private var rules: [RecurringRule]
 
     private enum Step: Int, CaseIterable {
-        case welcome, currency, balance, income, bills
+        case welcome, account, pro, currency, balance, income, bills
+    }
+
+    /// The account step only appears when this build can actually sign someone
+    /// in, and the Pro step only for someone who has, since Pro belongs to an
+    /// account.
+    private var steps: [Step] {
+        Step.allCases.filter { step in
+            switch step {
+            case .account: account.offersSignIn
+            case .pro: pro.isAvailable && account.isSignedIn
+            default: true
+            }
+        }
     }
 
     private enum SetupPicker: String, Identifiable {
@@ -39,6 +55,8 @@ struct OnboardingView: View {
             Group {
                 switch step {
                 case .welcome: welcome
+                case .account: accountStep
+                case .pro: proStep
                 case .currency: currencyStep
                 case .balance: balanceStep
                 case .income: incomeStep
@@ -96,7 +114,7 @@ struct OnboardingView: View {
         HStack {
             if step != .welcome {
                 Button {
-                    withAnimation(.snappy) { step = Step(rawValue: step.rawValue - 1) ?? .welcome }
+                    move(by: -1)
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.body.weight(.semibold))
@@ -110,7 +128,7 @@ struct OnboardingView: View {
             }
             Spacer()
             HStack(spacing: 6) {
-                ForEach(Step.allCases, id: \.self) { item in
+                ForEach(steps, id: \.self) { item in
                     Capsule()
                         .fill(item == step ? Theme.textPrimary : Theme.textTertiary)
                         .frame(width: item == step ? 18 : 6, height: 6)
@@ -132,6 +150,8 @@ struct OnboardingView: View {
     private var continueTitle: String {
         switch step {
         case .welcome: "Get started"
+        case .account: account.isSignedIn ? "Continue" : "Continue without an account"
+        case .pro: pro.isPro ? "Continue" : "Not now"
         case .bills: "Finish"
         case .income: income.minor > 0 ? "Continue" : "Skip for now"
         default: "Continue"
@@ -173,6 +193,52 @@ struct OnboardingView: View {
             Spacer()
         }
         .padding(.horizontal, Theme.Space.xl)
+    }
+
+    private var accountStep: some View {
+        VStack(spacing: 0) {
+            heading(
+                "Want an account?",
+                "It's optional. fini works fully on this device without one, online or off. Signing in gets you ready for fini Pro, which backs up your data and keeps your devices in step."
+            )
+            Spacer()
+            Group {
+                if let user = account.user {
+                    VStack(spacing: Theme.Space.s) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 44))
+                            .foregroundStyle(Theme.positive)
+                        Text("You're signed in")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                        if let line = user.email ?? (user.displayName.isEmpty ? nil : user.displayName) {
+                            Text(line)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                } else {
+                    SignInPanel(onSignedIn: signedIn)
+                }
+            }
+            .padding(.horizontal, Theme.Space.xl)
+            Spacer()
+            Spacer()
+        }
+    }
+
+    private var proStep: some View {
+        VStack(spacing: 0) {
+            heading(
+                "fini Pro",
+                "fini Pro backs up your data and keeps your iPhone, iPad and Mac in step. Everything else in fini is free, with or without it."
+            )
+            Spacer()
+            ProSetupStep()
+                .padding(.horizontal, Theme.Space.xl)
+            Spacer()
+            Spacer()
+        }
     }
 
     private var currencyStep: some View {
@@ -321,9 +387,22 @@ struct OnboardingView: View {
         default:
             break
         }
-        withAnimation(.snappy) {
-            step = Step(rawValue: step.rawValue + 1) ?? .bills
+        move(by: 1)
+    }
+
+    private func move(by offset: Int) {
+        let order = steps
+        let index = order.firstIndex(of: step) ?? 0
+        let target = min(max(index + offset, 0), order.count - 1)
+        withAnimation(.snappy) { step = order[target] }
+    }
+
+    /// Carries the account's name into the profile when none is set, then moves on.
+    private func signedIn() {
+        if let name = account.user?.displayName, !name.isEmpty, profile.displayName.isEmpty {
+            store.updateProfile(profile) { $0.displayName = name }
         }
+        move(by: 1)
     }
 
     private func finish() {

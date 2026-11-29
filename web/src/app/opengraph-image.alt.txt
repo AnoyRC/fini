@@ -1,0 +1,1 @@
+fini: the budget planner that runs itself, so you know what is left.

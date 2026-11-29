@@ -12,6 +12,11 @@ let package = Package(
     ],
     targets: [
         .target(name: "FiniCore"),
-        .testTarget(name: "FiniCoreTests", dependencies: ["FiniCore"]),
+        .testTarget(
+            name: "FiniCoreTests",
+            dependencies: ["FiniCore"],
+            // The sync merge cases, shared with the server's tests.
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

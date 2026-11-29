@@ -36,8 +36,11 @@ struct EntryDraft {
 
 /// The only place that writes to the database.
 ///
-/// Every write stamps `updatedAt`, and deletes are soft (`deletedAt` is set,
-/// the row stays), which is what a later server sync needs.
+/// Every change stamps `updatedAt` and marks the row unsent, and deletes are
+/// soft (`deletedAt` is set, the row stays), which is what sync needs. The
+/// one write that skips this is the poster's `postedThroughDayKey`: if that
+/// daily bookkeeping marked the rule changed, a stale device could overwrite
+/// a real edit to the rule. Sync merges that field by taking the larger.
 @MainActor
 @Observable
 final class FiniStore {
@@ -50,25 +53,48 @@ final class FiniStore {
 
     // MARK: - Basics
 
+    /// Called after a save that changed something, so sync can send it soon.
+    /// Not called while `localSavesSilenced` is set.
+    @ObservationIgnored var onLocalSave: (() -> Void)?
+    /// Set by sync around its own work, so applying what arrived from the
+    /// server doesn't start another round.
+    @ObservationIgnored var localSavesSilenced = false
+
     func save() {
+        let changed = context.hasChanges
         do {
             try context.save()
         } catch {
             log.error("Save failed: \(error.localizedDescription)")
+            return
         }
+        if changed, !localSavesSilenced { onLocalSave?() }
     }
 
+    /// Runs `work` without telling sync about the saves it makes.
+    func silencingLocalSaves<T>(_ work: () throws -> T) rethrows -> T {
+        let was = localSavesSilenced
+        localSavesSilenced = true
+        defer { localSavesSilenced = was }
+        return try work()
+    }
+
+    /// Records that the row was changed: a new stamp, and a change to send.
+    /// The stamp only moves forward, even if this device's clock is behind
+    /// the one that stamped the row last.
     func touch(_ model: some SyncedModel) {
-        model.updatedAt = .now
+        model.updatedAt = SyncStamp.next(after: model.updatedAt, now: .now)
+        model.isSynced = false
     }
 
     func softDelete(_ model: some SyncedModel) {
-        let now = Date.now
-        model.deletedAt = now
-        model.updatedAt = now
+        let stamp = SyncStamp.next(after: model.updatedAt, now: .now)
+        model.deletedAt = stamp
+        model.updatedAt = stamp
+        model.isSynced = false
     }
 
-    private func fetch<T: PersistentModel>(_ descriptor: FetchDescriptor<T>) -> [T] {
+    func fetch<T: PersistentModel>(_ descriptor: FetchDescriptor<T>) -> [T] {
         do {
             return try context.fetch(descriptor)
         } catch {
@@ -112,6 +138,10 @@ final class FiniStore {
     // MARK: - Profile
 
     /// Returns the profile, creating it on first launch.
+    ///
+    /// Every device gives the profile the same ID and stamps it as old as can
+    /// be, so a fresh install's empty profile never overwrites a real one
+    /// when it syncs.
     @discardableResult
     func ensureProfile(today: DayKey) -> Profile {
         if let profile = existingProfile() { return profile }
@@ -119,6 +149,8 @@ final class FiniStore {
             currencyCode: Locale.current.currency?.identifier ?? "USD",
             openingDayKey: today.value
         )
+        profile.id = DerivedID.profile
+        profile.updatedAt = SyncStamp.floor
         context.insert(profile)
         save()
         return profile
@@ -152,23 +184,87 @@ final class FiniStore {
 
     // MARK: - Categories
 
+    /// Creates the default categories on first launch. Each device gives them
+    /// the same IDs, so syncing doesn't double them, and stamps them as old
+    /// as can be, so anything a person changed wins.
     func seedCategoriesIfNeeded() {
         var descriptor = FetchDescriptor<SpendCategory>()
         descriptor.fetchLimit = 1
         guard fetch(descriptor).isEmpty else { return }
         for (index, seed) in DefaultCategories.all.enumerated() {
-            context.insert(SpendCategory(
+            let category = SpendCategory(
                 name: seed.name, symbol: seed.symbol, colorHex: seed.colorHex, kind: seed.kind, sortOrder: index
-            ))
+            )
+            category.id = DerivedID.category(kind: seed.kind, name: seed.name)
+            category.updatedAt = SyncStamp.floor
+            context.insert(category)
         }
         save()
     }
 
+    /// Gives a profile and default categories made before sync existed the
+    /// IDs every device now uses for them. Runs at launch, and only while no
+    /// row in the store has ever been synced, since the server already knows
+    /// a synced row by its ID.
+    ///
+    /// Stamps are left alone: these rows may hold a person's real setup.
+    /// Changing an ID in place keeps every entry and rule that points at the
+    /// row (checked in `SwiftDataProbeTests`).
+    func adoptDerivedIDsIfNeverSynced() {
+        guard !hasEverSynced() else { return }
+        var changed = false
+
+        let profiles = fetch(FetchDescriptor<Profile>())
+        if !profiles.contains(where: { $0.id == DerivedID.profile }),
+           let profile = existingProfile() {
+            profile.id = DerivedID.profile
+            changed = true
+        }
+
+        let categories = fetch(FetchDescriptor<SpendCategory>())
+        let taken = Set(categories.map(\.id))
+        for seed in DefaultCategories.all {
+            let derived = DerivedID.category(kind: seed.kind, name: seed.name)
+            guard !taken.contains(derived) else { continue }
+            let matches = categories.filter { $0.kind == seed.kind && $0.name == seed.name }
+            // Two rows with the same name: leave both, rather than guess.
+            guard matches.count == 1, let category = matches.first else { continue }
+            category.id = derived
+            changed = true
+        }
+
+        if changed { save() }
+    }
+
+    /// Whether the server has ever taken a row from this store.
+    func hasEverSynced() -> Bool {
+        func any<T: PersistentModel & SyncedModel>(_ type: T.Type, _ predicate: Predicate<T>) -> Bool {
+            var descriptor = FetchDescriptor<T>(predicate: predicate)
+            descriptor.fetchLimit = 1
+            return !fetch(descriptor).isEmpty
+        }
+        return any(Profile.self, #Predicate { $0.isSynced })
+            || any(SpendCategory.self, #Predicate { $0.isSynced })
+            || any(Persona.self, #Predicate { $0.isSynced })
+            || any(CreditCard.self, #Predicate { $0.isSynced })
+            || any(Trip.self, #Predicate { $0.isSynced })
+            || any(RecurringRule.self, #Predicate { $0.isSynced })
+            || any(LedgerEntry.self, #Predicate { $0.isSynced })
+    }
+
     // MARK: - Entries
 
+    /// Adds an entry. One a recurring rule posts (it has an `occurrenceKey`)
+    /// gets an ID every device works out the same way and the oldest
+    /// possible stamp: two devices posting the same occurrence then make the
+    /// same record, and a figure a person confirmed elsewhere always wins.
     @discardableResult
     func addEntry(_ draft: EntryDraft, rule: RecurringRule? = nil, occurrenceKey: String? = nil) -> LedgerEntry {
         let entry = LedgerEntry(kind: draft.kind, amountMinor: draft.amountMinor, dayKey: draft.day.value)
+        if let occurrenceKey {
+            entry.id = DerivedID.occurrence(occurrenceKey)
+            entry.updatedAt = SyncStamp.floor
+        }
         context.insert(entry)
         apply(draft, to: entry)
         entry.recurringRule = rule

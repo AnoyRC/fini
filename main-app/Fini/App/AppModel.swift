@@ -47,6 +47,8 @@ enum AppSheet: Identifiable {
     case confirm(LedgerEntry)
     /// The list of everything still to confirm.
     case pending
+    /// Sync is waiting for the person to choose what to keep.
+    case syncChoice
 
     var id: String {
         switch self {
@@ -55,6 +57,7 @@ enum AppSheet: Identifiable {
         case .hub: "hub"
         case .confirm(let entry): "confirm-\(entry.id.uuidString)"
         case .pending: "pending"
+        case .syncChoice: "sync-choice"
         }
     }
 }

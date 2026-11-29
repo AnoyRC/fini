@@ -1,0 +1,65 @@
+{
+  "about": "The sync merge rule, written once. FiniCore's tests and the server's tests both run every case. A copy is null when that side has none; stamps are milliseconds since 1970. The rule: a delete always wins and is final; otherwise the later updatedAt wins; a tie goes to the server.",
+  "cases": [
+    {
+      "name": "the server has no copy",
+      "server": null,
+      "device": { "updatedAt": 1000, "deletedAt": null },
+      "winner": "device"
+    },
+    {
+      "name": "the server has no copy and the device's is deleted",
+      "server": null,
+      "device": { "updatedAt": 1000, "deletedAt": 1000 },
+      "winner": "device"
+    },
+    {
+      "name": "the server's copy is deleted and the device's is a newer edit",
+      "server": { "updatedAt": 1000, "deletedAt": 1000 },
+      "device": { "updatedAt": 5000, "deletedAt": null },
+      "winner": "server"
+    },
+    {
+      "name": "both copies are deleted, the device's later",
+      "server": { "updatedAt": 1000, "deletedAt": 1000 },
+      "device": { "updatedAt": 5000, "deletedAt": 5000 },
+      "winner": "server"
+    },
+    {
+      "name": "the device deleted a copy the server holds live, even one edited later",
+      "server": { "updatedAt": 5000, "deletedAt": null },
+      "device": { "updatedAt": 1000, "deletedAt": 1000 },
+      "winner": "device"
+    },
+    {
+      "name": "the device's edit is later",
+      "server": { "updatedAt": 1000, "deletedAt": null },
+      "device": { "updatedAt": 1001, "deletedAt": null },
+      "winner": "device"
+    },
+    {
+      "name": "the device's edit is older",
+      "server": { "updatedAt": 2000, "deletedAt": null },
+      "device": { "updatedAt": 1999, "deletedAt": null },
+      "winner": "server"
+    },
+    {
+      "name": "a tie goes to the server",
+      "server": { "updatedAt": 2000, "deletedAt": null },
+      "device": { "updatedAt": 2000, "deletedAt": null },
+      "winner": "server"
+    },
+    {
+      "name": "two rows the app made by itself, both at stamp 0",
+      "server": { "updatedAt": 0, "deletedAt": null },
+      "device": { "updatedAt": 0, "deletedAt": null },
+      "winner": "server"
+    },
+    {
+      "name": "a person's edit beats a row the app made by itself",
+      "server": { "updatedAt": 0, "deletedAt": null },
+      "device": { "updatedAt": 1, "deletedAt": null },
+      "winner": "device"
+    }
+  ]
+}

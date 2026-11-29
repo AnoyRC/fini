@@ -9,6 +9,9 @@ struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(Today.self) private var today
     @Environment(FiniStore.self) private var store
+    @Environment(AccountModel.self) private var account
+    @Environment(SyncEngine.self) private var sync
+    @Environment(ProModel.self) private var pro
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
 
@@ -31,7 +34,43 @@ struct RootView: View {
         .preferredColorScheme((Appearance(rawValue: appearance) ?? .dark).colorScheme)
         .tint(Theme.accent)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { dayTick() }
+            switch phase {
+            case .active:
+                dayTick()
+                sync.appBecameActive()
+            case .background:
+                sync.appWentToBackground()
+            default:
+                break
+            }
+        }
+        .task {
+            sync.onWillReplace = {
+                // "Replace" is about to remove rows; close anything showing one.
+                app.sheet = nil
+                app.section = .home
+                app.selectedDay = today.key
+            }
+            sync.appBecameActive()
+            pro.start()
+            // Debug only: ask the server for the plan now, to pick up a
+            // switch made on the dev server.
+            if LaunchOptions.checkPlan { await account.verifyPlan() }
+        }
+        // Purchases follow the account: signing in, out or deleting it moves them.
+        .onChange(of: account.user?.id) { _, _ in
+            Task { await pro.accountChanged() }
+        }
+        // Signing in or out, or the plan changing, turns sync on or off.
+        .onChange(of: account.user) { _, _ in
+            sync.accountChanged()
+        }
+        // Sync found data both here and in the account: ask once. "Not now"
+        // leaves the question in Settings.
+        .onChange(of: sync.status) { _, status in
+            if case .needsChoice = status, !sync.choiceDismissed, app.sheet == nil {
+                app.sheet = .syncChoice
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
             dayTick()
@@ -47,6 +86,8 @@ struct RootView: View {
                     ConfirmAmountSheet(entry: entry)
                 case .pending:
                     PendingConfirmationsSheet()
+                case .syncChoice:
+                    SyncChoiceSheet()
                 }
             }
             .environment(\.currencyCode, profiles.first?.currencyCode ?? "USD")
@@ -70,6 +111,12 @@ struct RootView: View {
         }
         RecurringPoster(store: store).run(today: today.key)
         NotificationScheduler.shared.refresh(store: store, today: today.key)
+        // Best effort and in the background: being offline changes nothing.
+        Task {
+            await account.refresh()
+            // Picks up an account that couldn't be linked to the store earlier.
+            await pro.accountChanged()
+        }
     }
 }
 

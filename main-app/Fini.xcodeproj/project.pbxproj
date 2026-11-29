@@ -8,7 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		1042D782F2CF5DF37507ED7A /* FiniCore in Frameworks */ = {isa = PBXBuildFile; productRef = B25F0748FA3667365B725443 /* FiniCore */; };
+		14CED0BD597E2D65CF873106 /* RevenueCatUI in Frameworks */ = {isa = PBXBuildFile; productRef = F395EE76DB476D2273C58BF1 /* RevenueCatUI */; };
 		38F428931F3180C7BC1DEED2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2E13700C7FC66E29CE01741 /* Assets.xcassets */; };
+		5148C180614B0372AE4C0DD1 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = 57BE89F68FD591EF19EEC133 /* RevenueCat */; };
 		65E5768373405ADBC679D19E /* FiniCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7707BB1C80375E16F5B4F7DF /* FiniCore */; };
 /* End PBXBuildFile section */
 
@@ -64,6 +66,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				1042D782F2CF5DF37507ED7A /* FiniCore in Frameworks */,
+				5148C180614B0372AE4C0DD1 /* RevenueCat in Frameworks */,
+				14CED0BD597E2D65CF873106 /* RevenueCatUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -127,6 +131,8 @@
 			name = Fini;
 			packageProductDependencies = (
 				B25F0748FA3667365B725443 /* FiniCore */,
+				57BE89F68FD591EF19EEC133 /* RevenueCat */,
+				F395EE76DB476D2273C58BF1 /* RevenueCatUI */,
 			);
 			productName = Fini;
 			productReference = DB66B25BBD64523B8C487FA5 /* Fini.app */;
@@ -185,6 +191,7 @@
 			mainGroup = 0A16301080C916E576CF1E97;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				E3C9D5FB9FC6A6FEBF60043B /* XCRemoteSwiftPackageReference "purchases-ios-spm" */,
 				FC18232ED1CC991AFB698666 /* XCLocalSwiftPackageReference "Packages/FiniCore" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -331,10 +338,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Config/Fini-iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				ENABLE_PREVIEWS = YES;
+				FINI_API_BASE_URL = "http://localhost:8787";
+				FINI_GOOGLE_CLIENT_ID = "811705183771-j0vtf5a2arnb5lerei5u6k9pj8l8vmlv.apps.googleusercontent.com";
+				FINI_REVENUECAT_API_KEY = test_vjbxZhwBnIEsZviiWwprvKiAWiO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-Debug.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = fini;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -385,10 +397,15 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Config/Fini-iOS.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				ENABLE_PREVIEWS = YES;
+				FINI_API_BASE_URL = "https://finiapi.anoy.cc";
+				FINI_GOOGLE_CLIENT_ID = "811705183771-j0vtf5a2arnb5lerei5u6k9pj8l8vmlv.apps.googleusercontent.com";
+				FINI_REVENUECAT_API_KEY = "";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/Info-Release.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = fini;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -510,7 +527,23 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		E3C9D5FB9FC6A6FEBF60043B /* XCRemoteSwiftPackageReference "purchases-ios-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/RevenueCat/purchases-ios-spm.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 5.105.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		57BE89F68FD591EF19EEC133 /* RevenueCat */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E3C9D5FB9FC6A6FEBF60043B /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;
+			productName = RevenueCat;
+		};
 		7707BB1C80375E16F5B4F7DF /* FiniCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FiniCore;
@@ -518,6 +551,11 @@
 		B25F0748FA3667365B725443 /* FiniCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FiniCore;
+		};
+		F395EE76DB476D2273C58BF1 /* RevenueCatUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E3C9D5FB9FC6A6FEBF60043B /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;
+			productName = RevenueCatUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

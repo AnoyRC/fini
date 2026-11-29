@@ -109,58 +109,10 @@ private struct HubMenu: View {
     }
 }
 
-/// The paid plan, not yet available. It only explains what's coming.
-struct ProBanner: View {
-    @State private var showsInfo = false
-
-    var body: some View {
-        Button {
-            showsInfo = true
-        } label: {
-            HStack(spacing: Theme.Space.m) {
-                Image(systemName: "icloud.fill")
-                    .font(.title2)
-                    .foregroundStyle(.white)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text("fini Pro")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                        Text("Soon")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(.white.opacity(0.22), in: Capsule())
-                    }
-                    Text("Back up and sync across your devices")
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.85))
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Theme.Space.l)
-            .background(
-                LinearGradient(
-                    colors: [Color(hex: "E5484D"), Color(hex: "FF8A3D")],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.row, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .alert("fini Pro is on its way", isPresented: $showsInfo) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Pro will back up your data and keep it in step across your iPhone, iPad and Mac. Until then, everything stays on this device and fini is free to use.")
-        }
-    }
-}
-
 /// Preferences: profile, money settings, reminders and appearance.
 struct SettingsView: View {
     @Environment(FiniStore.self) private var store
+    @Environment(SyncEngine.self) private var sync
     @Environment(Today.self) private var today
     @Environment(AppModel.self) private var app
     @Environment(\.currencyCode) private var currency
@@ -180,6 +132,8 @@ struct SettingsView: View {
     var body: some View {
         ScreenScroll {
             ProBanner()
+
+            AccountSection()
 
             if let profile = profiles.first {
                 SectionLabel(text: "You").padding(.top, Theme.Space.s)
@@ -276,6 +230,14 @@ struct SettingsView: View {
             }
 
             DestructiveButton(title: "Erase all data") { confirmsErase = true }
+                // On the button itself: iPad shows this as a popover pointing
+                // at what it's attached to, and a whole scrolling page gives
+                // it nothing to point at.
+                .confirmationDialog("Erase everything?", isPresented: $confirmsErase, titleVisibility: .visible) {
+                    Button("Erase all data", role: .destructive, action: erase)
+                } message: {
+                    Text(eraseMessage)
+                }
                 .padding(.top, Theme.Space.l)
 
             Text("fini \(version)")
@@ -289,11 +251,6 @@ struct SettingsView: View {
             if let profile = profiles.first {
                 BalanceSheet(current: bankBalance(profile))
             }
-        }
-        .confirmationDialog("Erase everything?", isPresented: $confirmsErase, titleVisibility: .visible) {
-            Button("Erase all data", role: .destructive, action: erase)
-        } message: {
-            Text("This removes every entry, card, person, trip and setting from this device. It can't be undone.")
         }
         .onChange(of: cardAlerts) { _, isOn in remindersChanged(turnedOn: isOn) }
         .onChange(of: dailyReminder) { _, isOn in remindersChanged(turnedOn: isOn) }
@@ -347,8 +304,33 @@ struct SettingsView: View {
         }
     }
 
+    private var eraseMessage: String {
+        if sync.erasesEverywhere {
+            return "This removes every entry, card, person, trip and recurring item, and your setup, from this device and every other device that syncs with your fini account. It can't be undone."
+        }
+        if sync.isOn {
+            return "This removes everything from this device. It then takes the data in your fini account, if there is any. It can't be undone."
+        }
+        return "This removes every entry, card, person, trip and setting from this device. It can't be undone. Your fini account, if you have one, is not affected."
+    }
+
     private func erase() {
+        if sync.erasesEverywhere {
+            // Deleted through sync, so every device follows.
+            app.sheet = nil
+            app.section = .home
+            app.selectedDay = today.key
+            let day = today.key
+            let store = store
+            Task {
+                await sync.eraseEverywhere(today: day)
+                NotificationScheduler.shared.refresh(store: store, today: day)
+            }
+            return
+        }
         store.eraseEverything()
+        // This store no longer matches any account's copy.
+        sync.storeErased()
         store.seedCategoriesIfNeeded()
         store.ensureProfile(today: today.key)
         app.sheet = nil

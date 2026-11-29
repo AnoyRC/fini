@@ -1,0 +1,37 @@
+{
+  "name": "fini-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "API for fini: sign-in and, later, fini Pro sync",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "dev:fake": "tsx dev/server.ts",
+    "migrate": "node dist/bin/migrate.js",
+    "migrate:dev": "tsx src/bin/migrate.ts",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "node --import tsx --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.8",
+    "@neon/env": "^2.1.11",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^8.3.0",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
