@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
+import { type AppleTokens, revokeQueued } from "../auth/apple.js";
 import { caller, requireAuth } from "../auth/routes.js";
 import { type Billing, refreshPlan } from "../billing/plan.js";
 import { RevenueCatError } from "../billing/revenuecat.js";
@@ -15,6 +16,8 @@ export interface MeDeps {
   billing: Billing | undefined;
   /** Plan checks one account may ask for each minute. 0 turns the limit off. */
   planChecksPerMinute: number;
+  /** Apple's token service, for revoking Apple sign-ins on delete. */
+  apple: AppleTokens | undefined;
   log: (message: string, error?: unknown) => void;
 }
 
@@ -70,9 +73,17 @@ export function meRouter(deps: MeDeps): Router {
     response.json({ user });
   });
 
-  /** Deletes the account, its sign-in methods and every session. */
+  /**
+   * Deletes the account, its sign-in methods, every session and its synced
+   * data. Apple sign-ins are then revoked with Apple. If Apple can't be
+   * reached the account is deleted all the same, and the revocation is
+   * retried later by the retention job.
+   */
   router.delete("/", async (request, response) => {
-    await deleteUser(deps.db, caller(request).userId);
+    const queued = await deleteUser(deps.db, caller(request).userId);
+    if (queued.length > 0) {
+      await revokeQueued({ db: deps.db, apple: deps.apple, secret: deps.config.jwtSecret, log: deps.log }, queued);
+    }
     response.status(204).end();
   });
 

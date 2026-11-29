@@ -4,7 +4,8 @@ import type { Config } from "../config.js";
 import type { Db } from "../db.js";
 import { ApiError } from "../errors.js";
 import { findUser, signIn } from "../users/repo.js";
-import { type Provider, type ProviderKeys, verifyIdentityToken } from "./providers.js";
+import { type AppleTokens, sealToken } from "./apple.js";
+import { type Provider, type ProviderKeys, type VerifiedIdentity, verifyIdentityToken } from "./providers.js";
 import { createSession, type IssuedSession, revokeSession, rotateSession, sessionIsActive } from "./sessions.js";
 import { signAccessToken, verifyAccessToken } from "./tokens.js";
 
@@ -12,6 +13,9 @@ export interface AuthDeps {
   config: Config;
   db: Db;
   keys: ProviderKeys;
+  /** Apple's token service. Without it, Apple's one-time codes are ignored. */
+  apple?: AppleTokens | undefined;
+  log?: (message: string, error?: unknown) => void;
 }
 
 const device = z
@@ -27,6 +31,11 @@ const signInBody = z.object({
   nonce: z.string().min(1).max(512).optional(),
   /** Apple gives the app the person's name once, outside the token. */
   name: z.string().trim().min(1).max(120).optional(),
+  /**
+   * Apple's one-time code from the same sign-in. Swapped for a token that
+   * lets the server revoke the sign-in when the account is deleted.
+   */
+  authorizationCode: z.string().min(1).max(2048).optional(),
   device,
 });
 
@@ -56,6 +65,29 @@ async function sessionReply(deps: AuthDeps, session: IssuedSession) {
   };
 }
 
+/**
+ * Swaps Apple's one-time code for a refresh token and keeps it, sealed, on
+ * the identity. Signing in never fails because of this: without the token
+ * the account can still be deleted, just without telling Apple.
+ */
+async function keepAppleToken(deps: AuthDeps, userId: string, identity: VerifiedIdentity, code: string): Promise<void> {
+  if (!deps.apple) return;
+  try {
+    const { refreshToken, subject } = await deps.apple.exchangeCode(code, identity.audience);
+    if (subject !== identity.subject) {
+      deps.log?.("Apple's code belonged to a different person than the identity token; ignored");
+      return;
+    }
+    await deps.db.query(
+      `update identities set apple_refresh_token = $3, apple_client_id = $4
+        where provider = 'apple' and subject = $1 and user_id = $2`,
+      [identity.subject, userId, sealToken(deps.config.jwtSecret, refreshToken), identity.audience],
+    );
+  } catch (error) {
+    deps.log?.("couldn't swap Apple's code for a token", error);
+  }
+}
+
 export function authRouter(deps: AuthDeps): Router {
   const router = Router();
 
@@ -70,6 +102,9 @@ export function authRouter(deps: AuthDeps): Router {
         ...(body.nonce ? { nonce: body.nonce } : {}),
       });
       const userId = await signIn(deps.db, identity, body.name ?? identity.name);
+      if (provider === "apple" && body.authorizationCode) {
+        await keepAppleToken(deps, userId, identity, body.authorizationCode);
+      }
       const session = await createSession(deps.db, userId, body.device ?? {}, deps.config);
       response.json(await sessionReply(deps, session));
     };

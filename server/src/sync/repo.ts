@@ -47,6 +47,12 @@ export interface PullResult {
   changes: Change[];
   cursor: number;
   more: boolean;
+  /**
+   * Goes up each time the account's synced copy is deleted (see
+   * retention.ts). A device that last synced under a different number sends
+   * everything it has again.
+   */
+  epoch: number;
 }
 
 /**
@@ -58,8 +64,12 @@ export async function pullChanges(
   userId: string,
   options: { after: number; limit: number; schema: number },
 ): Promise<PullResult> {
-  const account = await db.query<{ schema: number }>("select schema from sync_accounts where user_id = $1", [userId]);
+  const account = await db.query<{ schema: number; epoch: number }>(
+    "select schema, epoch from sync_accounts where user_id = $1",
+    [userId],
+  );
   checkSchema(account.rows[0]?.schema ?? 1, options.schema);
+  const epoch = account.rows[0]?.epoch ?? 1;
 
   const { rows } = await db.query<RecordRow>(
     `select collection, id, seq, updated_at, deleted_at, data
@@ -76,6 +86,7 @@ export async function pullChanges(
     changes: page.map(toChange),
     cursor: last ? Number(last.seq) : options.after,
     more,
+    epoch,
   };
 }
 

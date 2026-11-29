@@ -291,7 +291,27 @@ struct ProSettingsRows: View {
             }
             .buttonStyle(.plain)
             .disabled(pro.isRestoring)
+
+            // The App Store asks for these wherever a subscription is offered.
+            if let privacy = account.config.privacyURL, let terms = account.config.termsURL {
+                RowDivider()
+                websiteRow("Privacy policy", privacy)
+                RowDivider()
+                websiteRow("Terms of use", terms)
+            }
         }
+    }
+
+    private func websiteRow(_ title: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            FieldRow(title: title) {
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

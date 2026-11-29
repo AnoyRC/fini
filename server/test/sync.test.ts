@@ -10,6 +10,7 @@ import type { Billing } from "../src/billing/plan.js";
 import { RevenueCatError, type Subscription } from "../src/billing/revenuecat.js";
 import { loadEnvFiles, readConfig } from "../src/config.js";
 import { createPool, type Db } from "../src/db.js";
+import { RETENTION_MS, runRetention, stripDeletedEntries } from "../src/retention.js";
 import { clampStamps, deviceWins, MAX_CLOCK_LEAD_MS, type Stamps } from "../src/sync/merge.js";
 
 // fini Pro sync, over HTTP against the real database. Plans come from an
@@ -249,6 +250,8 @@ describe("sync API", { skip: hasDatabase ? false : "DATABASE_URL is not set" }, 
     await call("POST", `${base}/v1/me/plan/refresh`, { token: account.token });
     assert.equal((await pull(account)).status, 403, "lapsed and not renewed");
     plans.set(account.id, pro(Date.now() + 30 * DAY));
+    assert.equal((await pull(account)).status, 403, "asked a moment ago, so RevenueCat is left alone for a few minutes");
+    await db.query("update users set plan_rechecked_at = now() - interval '6 minutes' where id = $1", [account.id]);
     assert.equal((await pull(account)).status, 200, "the Pro check asked RevenueCat again and found the renewal");
   });
 
@@ -351,7 +354,7 @@ describe("sync API", { skip: hasDatabase ? false : "DATABASE_URL is not set" }, 
     assert.equal((await pullAll(account)).changes.length, 3, "still three records");
 
     const nothing = await pull(account, 4);
-    assert.deepEqual(nothing.json, { changes: [], cursor: 4, more: false });
+    assert.deepEqual(nothing.json, { changes: [], cursor: 4, more: false, epoch: 1 });
   });
 
   it("changes nothing when the same batch is sent twice", async () => {
@@ -473,5 +476,128 @@ describe("sync API", { skip: hasDatabase ? false : "DATABASE_URL is not set" }, 
     const oldRead = await pull(account, 0, 10, 1);
     assert.equal(oldRead.status, 409);
     assert.equal((await pull(account, 0, 10, 2)).status, 200);
+  });
+
+  // ----- How long things are kept -----
+
+  const retention = (userIds: string[], withBilling: Billing | undefined = billing) =>
+    runRetention(
+      { db, billing: withBilling, apple: undefined, secret: new Uint8Array(32), log: () => undefined },
+      { userIds },
+    );
+  const recordCount = async (account: Account) =>
+    Number((await db.query<{ count: string }>("select count(*) from sync_records where user_id = $1", [account.id])).rows[0]!.count);
+  const counter = async (account: Account) =>
+    (await db.query<{ seq: string; epoch: number }>("select seq, epoch from sync_accounts where user_id = $1", [account.id])).rows[0]!;
+  const monthAgo = (extraDays = 1) => new Date(Date.now() - RETENTION_MS - extraDays * DAY);
+
+  it("deletes a synced copy a month after Pro ends, and tells devices to send everything again", async () => {
+    const account = await proAccount("keep-a");
+    assert.equal((await push(account, [entry(), entry()])).status, 200);
+    const before = await pull(account);
+    assert.equal(before.json.epoch, 1);
+
+    // Pro ends, and a month and a day go by.
+    plans.set(account.id, []);
+    assert.equal((await call("POST", `${base}/v1/me/plan/refresh`, { token: account.token })).json.user.plan, "free");
+    await db.query("update users set plan_ended_at = $2 where id = $1", [account.id, monthAgo()]);
+
+    const result = await retention([account.id]);
+    assert.equal(result.wipedAccounts, 1);
+    assert.equal(await recordCount(account), 0);
+    const after = await counter(account);
+    assert.equal(after.epoch, 2);
+    assert.equal(Number(after.seq), before.json.cursor, "the counter carries on");
+
+    // Subscribing again: the new epoch tells the device to send everything,
+    // and what it sends takes numbers after the old ones.
+    plans.set(account.id, pro());
+    await call("POST", `${base}/v1/me/plan/refresh`, { token: account.token });
+    const again = await pull(account, before.json.cursor);
+    assert.equal(again.json.epoch, 2);
+    assert.deepEqual(again.json.changes, []);
+    await push(account, [entry()]);
+    const fresh = await pullAll(account);
+    assert.equal(fresh.changes.length, 1);
+    assert.ok(fresh.cursor > before.json.cursor);
+
+    // Running again changes nothing.
+    assert.equal((await retention([account.id])).wipedAccounts, 0);
+  });
+
+  it("keeps a synced copy within the month, after a renewal, or when the plan can't be confirmed", async () => {
+    const within = await proAccount("keep-b");
+    await push(within, [entry()]);
+    plans.set(within.id, []);
+    await call("POST", `${base}/v1/me/plan/refresh`, { token: within.token });
+    await db.query("update users set plan_ended_at = $2 where id = $1", [within.id, new Date(Date.now() - 10 * DAY)]);
+
+    // Recorded as Pro, but the period ended long ago with no word since.
+    const quiet = await proAccount("keep-c");
+    await push(quiet, [entry()]);
+    await db.query("update users set plan = 'pro', plan_expires_at = $2 where id = $1", [quiet.id, monthAgo(10)]);
+
+    // RevenueCat can't be read: kept.
+    plans.set(quiet.id, "down");
+    let result = await retention([within.id, quiet.id]);
+    assert.equal(result.wipedAccounts, 0);
+    assert.equal(result.skippedAccounts, 1);
+
+    // No RevenueCat to ask at all: never deleted on a guess, whatever the
+    // plan recorded says.
+    result = await retention([quiet.id], undefined);
+    assert.equal(result.wipedAccounts, 0);
+    assert.equal(result.skippedAccounts, 1);
+    const lapsed = await proAccount("keep-f");
+    await push(lapsed, [entry()]);
+    await db.query("update users set plan = 'free', plan_ended_at = $2 where id = $1", [lapsed.id, monthAgo()]);
+    result = await retention([lapsed.id], undefined);
+    assert.equal(result.wipedAccounts, 0);
+    assert.equal(await recordCount(lapsed), 1);
+
+    // RevenueCat shows the renewal that never reached the server: kept, and Pro.
+    plans.set(quiet.id, pro());
+    result = await retention([within.id, quiet.id]);
+    assert.equal(result.wipedAccounts, 0);
+    assert.equal(await recordCount(within), 1);
+    assert.equal(await recordCount(quiet), 1);
+    const stored = await db.query("select plan from users where id = $1", [quiet.id]);
+    assert.equal(stored.rows[0].plan, "pro");
+  });
+
+  it("clears what deleted entries said after a month, and leaves everything else whole", async () => {
+    const account = await proAccount("keep-d");
+    const old = monthAgo().getTime();
+    const recent = Date.now() - DAY;
+    const gone = entry({ updatedAt: old, deletedAt: old });
+    const lately = entry({ updatedAt: recent, deletedAt: recent });
+    const live = entry({ updatedAt: old });
+    const card = { collection: "card", id: randomUUID(), updatedAt: old, deletedAt: old, data: { name: "Old card" } };
+    assert.equal((await push(account, [gone, lately, live, card])).status, 200);
+
+    assert.equal(await stripDeletedEntries(db, { userIds: [account.id] }), 1);
+    const { changes } = await pullAll(account);
+    const byId = new Map(changes.map((change) => [change.id, change]));
+    assert.deepEqual(byId.get(gone.id), { ...gone, data: {} }, "the stamps stay; what it said goes");
+    assert.deepEqual(byId.get(lately.id)?.data, lately.data);
+    assert.deepEqual(byId.get(live.id)?.data, live.data);
+    assert.deepEqual(byId.get(card.id)?.data, card.data, "entries may still point at a deleted card");
+
+    // A device that never heard of the delete sends its live copy: the delete
+    // stands, and the device gets the cleared copy back.
+    const stale = await push(account, [{ ...gone, updatedAt: Date.now(), deletedAt: null }]);
+    assert.deepEqual(stale.json.conflicts, [{ ...gone, data: {} }]);
+
+    // Clearing again finds nothing more to clear.
+    assert.equal(await stripDeletedEntries(db, { userIds: [account.id] }), 0);
+  });
+
+  it("forgets sessions that ended a month ago", async () => {
+    const account = await signIn("keep-e");
+    const second = await signIn("keep-e");
+    await db.query("update sessions set revoked_at = $2 where user_id = $1", [account.id, monthAgo()]);
+    const result = await retention([account.id]);
+    assert.equal(result.forgottenSessions, 2);
+    assert.equal((await call("GET", `${base}/v1/me`, { token: second.token })).status, 401);
   });
 });

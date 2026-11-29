@@ -36,21 +36,30 @@ export async function createSession(
 }
 
 /**
- * Swaps a refresh token for a new one. Each token works once.
+ * Swaps a refresh token for a new one.
  *
- * If a token that has already been swapped turns up again, someone else may
- * hold a copy, so the whole session is ended and the device must sign in
- * again. An app that retries a refresh whose reply it never received lands
- * here too: it is signed out, and its local data is untouched.
+ * The current token works once. The one before it also still works, but
+ * only until its replacement is first used: a device whose last swap never
+ * got its reply (the app was closed mid-request, the connection dropped)
+ * still holds that earlier token, and would otherwise be signed out at its
+ * next launch. Once the replacement has been used, the earlier token is
+ * simply refused.
+ *
+ * Accepting the earlier token again makes the unused replacement dead. If
+ * that replacement turns up later, two copies of this session are in
+ * different hands, so the whole session is ended and the device must sign
+ * in again. Local data is untouched either way.
  */
 export async function rotateSession(db: Queryable, refreshToken: string, config: Config): Promise<IssuedSession> {
   const presented = hashToken(refreshToken);
   const next = newRefreshToken();
 
-  const { rows } = await db.query<{ id: string; user_id: string }>(
+  // The current token: the normal case.
+  const current = await db.query<{ id: string; user_id: string }>(
     `update sessions
         set refresh_hash  = $2,
             previous_hash = $1,
+            replaced_hash = null,
             last_used_at  = now(),
             expires_at    = now() + make_interval(days => $3)
       where refresh_hash = $1
@@ -59,10 +68,28 @@ export async function rotateSession(db: Queryable, refreshToken: string, config:
       returning id, user_id`,
     [presented, hashToken(next), config.refreshTokenTtlDays],
   );
-  const session = rows[0];
+  const session = current.rows[0];
   if (session) return { sessionId: session.id, userId: session.user_id, refreshToken: next };
 
-  await db.query("update sessions set revoked_at = now() where previous_hash = $1 and revoked_at is null", [presented]);
+  // The token before it, whose replacement nobody has used yet (using it
+  // would have moved previous_hash on).
+  const earlier = await db.query<{ id: string; user_id: string }>(
+    `update sessions
+        set replaced_hash = refresh_hash,
+            refresh_hash  = $2,
+            last_used_at  = now(),
+            expires_at    = now() + make_interval(days => $3)
+      where previous_hash = $1
+        and revoked_at is null
+        and expires_at > now()
+      returning id, user_id`,
+    [presented, hashToken(next), config.refreshTokenTtlDays],
+  );
+  const resumed = earlier.rows[0];
+  if (resumed) return { sessionId: resumed.id, userId: resumed.user_id, refreshToken: next };
+
+  // A replacement that was set aside: someone else holds a copy.
+  await db.query("update sessions set revoked_at = now() where replaced_hash = $1 and revoked_at is null", [presented]);
   throw invalidRefresh();
 }
 
@@ -70,7 +97,7 @@ export async function rotateSession(db: Queryable, refreshToken: string, config:
 export async function revokeSession(db: Queryable, refreshToken: string): Promise<void> {
   const presented = hashToken(refreshToken);
   await db.query(
-    "update sessions set revoked_at = now() where (refresh_hash = $1 or previous_hash = $1) and revoked_at is null",
+    "update sessions set revoked_at = now() where (refresh_hash = $1 or previous_hash = $1 or replaced_hash = $1) and revoked_at is null",
     [presented],
   );
 }

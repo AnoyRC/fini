@@ -50,12 +50,14 @@ struct SignInPanel: View {
         if account.config.usesDevIdentities {
             providerButton(.apple, symbol: "apple.logo") { signInWithDevIdentity(.apple) }
         } else {
-            #if os(iOS)
+            #if os(macOS)
+            // On the Mac, Apple's own button keeps a small fixed size whatever
+            // frame it is given, so this one matches the other buttons and
+            // starts the same request itself (AppleSignInRequest).
+            providerButton(.apple, symbol: "apple.logo") { signInWithAppleOnMac() }
+            #else
             SignInWithAppleButton(.continue) { request in
-                appleNonce = Nonce.make()
-                request.requestedScopes = [.fullName, .email]
-                // Apple gets the hash; the server gets the original and compares.
-                request.nonce = Nonce.sha256Hex(appleNonce)
+                prepare(request)
                 problem = nil
             } onCompletion: { result in
                 finishApple(result)
@@ -66,6 +68,25 @@ struct SignInPanel: View {
             #endif
         }
     }
+
+    /// What every Apple sign-in asks for, on any platform.
+    private func prepare(_ request: ASAuthorizationAppleIDRequest) {
+        appleNonce = Nonce.make()
+        request.requestedScopes = [.fullName, .email]
+        // Apple gets the hash; the server gets the original and compares.
+        request.nonce = Nonce.sha256Hex(appleNonce)
+    }
+
+    #if os(macOS)
+    private func signInWithAppleOnMac() {
+        problem = nil
+        let request = ASAuthorizationAppleIDProvider().createRequest()
+        prepare(request)
+        Task {
+            finishApple(await AppleSignInRequest(request).run())
+        }
+    }
+    #endif
 
     private func providerButton(_ provider: AccountModel.Provider, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -104,7 +125,6 @@ struct SignInPanel: View {
         }
     }
 
-    #if os(iOS)
     private func finishApple(_ result: Result<ASAuthorization, any Error>) {
         switch result {
         case .failure(let error):
@@ -122,13 +142,15 @@ struct SignInPanel: View {
             }
             // Apple hands over the name on the very first sign-in only.
             let name = credential.fullName.map { PersonNameComponentsFormatter().string(from: $0) }
+            let code = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
             let nonce = appleNonce
             run(.apple) {
-                try await account.completeSignIn(.apple, identityToken: token, nonce: nonce, name: name)
+                try await account.completeSignIn(
+                    .apple, identityToken: token, nonce: nonce, name: name, authorizationCode: code
+                )
             }
         }
     }
-    #endif
 
     private func signInWithGoogle() {
         if account.config.usesDevIdentities {

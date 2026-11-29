@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { createFakeIssuer, type FakeIssuer } from "../dev/fake-identity.js";
+import { type AppleTokens, openToken, revokeQueued } from "../src/auth/apple.js";
 import { createApp } from "../src/app.js";
 import { loadEnvFiles, readConfig } from "../src/config.js";
 import { createPool, type Db } from "../src/db.js";
@@ -16,7 +17,29 @@ loadEnvFiles();
 const hasDatabase = Boolean(process.env.DATABASE_URL);
 
 const RUN = `test-${randomUUID()}`;
-const APPLE_AUDIENCE = "app.fini.test";
+// Its own audience, so the Apple revocation rows these tests make are theirs alone.
+const APPLE_AUDIENCE = `app.fini.test.${RUN}`;
+const SECRET = "test-only-secret-that-is-long-enough-123456";
+
+/**
+ * Stands in for Apple's token service. A code is "code:<subject>", and
+ * swaps for a token naming that person.
+ */
+const appleState = {
+  revoked: [] as { token: string; clientId: string }[],
+  exchangeFails: false,
+  revokeFails: false,
+};
+const apple: AppleTokens & typeof appleState = Object.assign(appleState, {
+  async exchangeCode(code: string, clientId: string) {
+    if (appleState.exchangeFails) throw new Error("Apple is down");
+    return { refreshToken: `apple-refresh-${code}-${clientId}`, subject: code.replace(/^code:/, "") };
+  },
+  async revoke(token: string, clientId: string) {
+    if (appleState.revokeFails) throw new Error("Apple is down");
+    appleState.revoked.push({ token, clientId });
+  },
+});
 const GOOGLE_AUDIENCE = "test.fini.google-client";
 
 interface Session {
@@ -74,13 +97,13 @@ describe("accounts API", { skip: hasDatabase ? false : "DATABASE_URL is not set"
     const config = readConfig({
       ...process.env,
       NODE_ENV: "test",
-      JWT_SECRET: "test-only-secret-that-is-long-enough-123456",
+      JWT_SECRET: SECRET,
       APPLE_AUDIENCES: APPLE_AUDIENCE,
       GOOGLE_AUDIENCES: GOOGLE_AUDIENCE,
     });
     db = createPool(config.databaseUrl);
     issuer = await createFakeIssuer();
-    const app = createApp({ config, db, keys: issuer.keys, authRequestsPerMinute: 0, log: () => undefined });
+    const app = createApp({ config, db, keys: issuer.keys, authRequestsPerMinute: 0, apple, log: () => undefined });
     server = app.listen(0, "127.0.0.1");
     await new Promise<void>((resolve) => server.once("listening", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -89,6 +112,7 @@ describe("accounts API", { skip: hasDatabase ? false : "DATABASE_URL is not set"
   after(async () => {
     // Remove anything a failed test left behind, then prove nothing remains.
     await db.query("delete from users where id in (select user_id from identities where subject like $1)", [`${RUN}-%`]);
+    await db.query("delete from apple_revocations where client_id = $1", [APPLE_AUDIENCE]);
     const left = await countRows();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await db.end();
@@ -153,23 +177,56 @@ describe("accounts API", { skip: hasDatabase ? false : "DATABASE_URL is not set"
     assert.deepEqual(google.user.providers, ["google"]);
   });
 
-  it("rotates refresh tokens and ends the session if an old one comes back", async () => {
+  const swap = (refreshToken: string) => call("POST", "/v1/auth/refresh", { body: { refreshToken } });
+
+  it("rotates refresh tokens, and refuses an earlier one once its replacement has been used", async () => {
     const start = await signIn("apple", "dee");
-    const refreshed = await call("POST", "/v1/auth/refresh", { body: { refreshToken: start.refreshToken } });
+    const refreshed = await swap(start.refreshToken);
     assert.equal(refreshed.status, 200);
     const next = refreshed.json as Session;
     assert.notEqual(next.refreshToken, start.refreshToken);
     assert.equal(next.user.id, start.user.id);
     assert.equal((await call("GET", "/v1/me", { token: next.accessToken })).status, 200);
 
-    // The first token has been used once already.
-    const replay = await call("POST", "/v1/auth/refresh", { body: { refreshToken: start.refreshToken } });
+    const third = (await swap(next.refreshToken)).json as Session;
+    const replay = await swap(start.refreshToken);
     assert.equal(replay.status, 401);
     assert.equal(replay.json.error.code, "invalid_refresh_token");
+    // The device holding the newest token carries on.
+    assert.equal((await swap(third.refreshToken)).status, 200);
+  });
 
-    // That replay ended the session: the newer token and the access token are dead too.
-    assert.equal((await call("POST", "/v1/auth/refresh", { body: { refreshToken: next.refreshToken } })).status, 401);
-    assert.equal((await call("GET", "/v1/me", { token: next.accessToken })).status, 401);
+  it("lets a device whose swap reply was lost use its earlier token again", async () => {
+    const start = await signIn("apple", "dan");
+    // This reply "never arrives": the device still holds the starting token.
+    assert.equal((await swap(start.refreshToken)).status, 200);
+
+    const again = await swap(start.refreshToken);
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+    const resumed = again.json as Session;
+    assert.equal(resumed.user.id, start.user.id);
+    assert.equal((await call("GET", "/v1/me", { token: resumed.accessToken })).status, 200);
+    assert.equal((await swap(resumed.refreshToken)).status, 200);
+  });
+
+  it("ends the session when a set-aside token comes back, since two devices hold copies", async () => {
+    const start = await signIn("apple", "dot");
+    const lost = (await swap(start.refreshToken)).json as Session;
+    const resumed = (await swap(start.refreshToken)).json as Session;
+
+    // The reply that "never arrived" turns up after all, in other hands.
+    const stolen = await swap(lost.refreshToken);
+    assert.equal(stolen.status, 401);
+    assert.equal(stolen.json.error.code, "invalid_refresh_token");
+
+    // That ended the session for everyone holding a copy.
+    assert.equal((await swap(resumed.refreshToken)).status, 401);
+    assert.equal((await call("GET", "/v1/me", { token: resumed.accessToken })).status, 401);
+  });
+
+  it("gives access tokens that last an hour", async () => {
+    const session = await signIn("apple", "dax");
+    assert.equal(session.accessTokenExpiresIn, 3600);
   });
 
   it("signs a device out", async () => {
@@ -203,4 +260,85 @@ describe("accounts API", { skip: hasDatabase ? false : "DATABASE_URL is not set"
     const fresh = await signIn("google", "fay");
     assert.notEqual(fresh.user.id, session.user.id);
   });
+
+  // ----- Apple sign-in revocation -----
+
+  const appleToken = async (person: string) => {
+    const { rows } = await db.query<{ apple_refresh_token: string | null; apple_client_id: string | null }>(
+      "select apple_refresh_token, apple_client_id from identities where provider = 'apple' and subject = $1",
+      [`${RUN}-${person}`],
+    );
+    return rows[0]!;
+  };
+
+  it("keeps Apple's token from a sign-in, sealed, and revokes it when the account is deleted", async () => {
+    apple.revoked.length = 0;
+    const session = await signIn("apple", "gus", { authorizationCode: `code:${RUN}-gus` });
+    const stored = await appleToken("gus");
+    const expected = `apple-refresh-code:${RUN}-gus-${APPLE_AUDIENCE}`;
+    assert.ok(stored.apple_refresh_token, "the token was kept");
+    assert.ok(!stored.apple_refresh_token.includes("apple-refresh"), "never stored as it is");
+    assert.equal(openToken(new TextEncoder().encode(SECRET), stored.apple_refresh_token), expected);
+    assert.equal(stored.apple_client_id, APPLE_AUDIENCE);
+
+    assert.equal((await call("DELETE", "/v1/me", { token: session.accessToken })).status, 204);
+    assert.deepEqual(apple.revoked, [{ token: expected, clientId: APPLE_AUDIENCE }]);
+    const queued = await db.query("select 1 from apple_revocations where client_id = $1", [APPLE_AUDIENCE]);
+    assert.equal(queued.rowCount, 0, "nothing left to retry");
+  });
+
+  it("still signs in when Apple's code can't be swapped, or belongs to someone else", async () => {
+    apple.exchangeFails = true;
+    try {
+      await signIn("apple", "hal", { authorizationCode: `code:${RUN}-hal` });
+    } finally {
+      apple.exchangeFails = false;
+    }
+    assert.equal((await appleToken("hal")).apple_refresh_token, null);
+
+    await signIn("apple", "hoa", { authorizationCode: `code:${RUN}-somebody-else` });
+    assert.equal((await appleToken("hoa")).apple_refresh_token, null);
+
+    // A Google sign-in's code means nothing to Apple and is ignored.
+    await signIn("google", "hoa", { authorizationCode: `code:${RUN}-hoa` });
+  });
+
+  it("deletes the account even when Apple can't be reached, and revokes the sign-in later", async () => {
+    apple.revoked.length = 0;
+    const session = await signIn("apple", "ike", { authorizationCode: `code:${RUN}-ike` });
+    apple.revokeFails = true;
+    try {
+      assert.equal((await call("DELETE", "/v1/me", { token: session.accessToken })).status, 204);
+    } finally {
+      apple.revokeFails = false;
+    }
+    assert.equal((await countRowsFor(session.user.id)), 0, "the account is gone");
+
+    const { rows } = await db.query<{ id: string; attempts: number; last_error: string }>(
+      "select id, attempts, last_error from apple_revocations where client_id = $1",
+      [APPLE_AUDIENCE],
+    );
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.attempts, 1);
+    assert.match(rows[0]!.last_error, /down/);
+
+    // A run with a different JWT secret can't unseal it, and leaves it queued.
+    const wrongSecret = await revokeQueued(
+      { db, apple, secret: new TextEncoder().encode("another-secret-that-is-long-enough-000000"), log: () => undefined },
+      [rows[0]!.id],
+    );
+    assert.deepEqual(wrongSecret, { revoked: 0, failed: 1 });
+    assert.equal(apple.revoked.length, 0);
+
+    const retry = await revokeQueued(
+      { db, apple, secret: new TextEncoder().encode(SECRET), log: () => undefined },
+      [rows[0]!.id],
+    );
+    assert.deepEqual(retry, { revoked: 1, failed: 0 });
+    assert.equal(apple.revoked.length, 1);
+    assert.equal((await db.query("select 1 from apple_revocations where id = $1", [rows[0]!.id])).rowCount, 0);
+  });
+
+  const countRowsFor = async (userId: string) =>
+    Number((await db.query<{ count: string }>("select count(*) from users where id = $1", [userId])).rows[0]!.count);
 });

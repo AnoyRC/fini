@@ -7,6 +7,11 @@ struct SyncBinding: Codable, Equatable, Sendable {
     /// The number of the last change taken from the server.
     var cursor: Int64
     var lastSyncedAt: Date?
+    /// The server's epoch for the account when this device last read from
+    /// it. A different one means the server deleted its copy, and this
+    /// device sends everything again. Nil for bindings saved before epochs
+    /// existed; they take the server's at the next round.
+    var epoch: Int?
 }
 
 protocol SyncBindingStoring: AnyObject {

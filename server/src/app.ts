@@ -1,6 +1,7 @@
 import express, { type Express, type Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
+import type { AppleTokens } from "./auth/apple.js";
 import type { ProviderKeys } from "./auth/providers.js";
 import { authRouter } from "./auth/routes.js";
 import type { Billing } from "./billing/plan.js";
@@ -20,6 +21,8 @@ export interface AppDeps {
   authRequestsPerMinute?: number;
   /** How plans are verified with RevenueCat. Without it, everyone stays on the free plan. */
   billing?: Billing;
+  /** Apple's token service, for revoking Apple sign-ins when an account is deleted. */
+  apple?: AppleTokens;
   /** Plan checks one account may ask for each minute. 0 turns the limit off. */
   planChecksPerMinute?: number;
   /** Sync requests one account may make each minute. 0 turns the limit off. */
@@ -89,7 +92,7 @@ export function createApp(deps: AppDeps): Express {
       }),
     );
   }
-  auth.use(authRouter(deps));
+  auth.use(authRouter({ ...deps, log }));
   app.use("/v1/auth", auth);
   app.use(
     "/v1/me",
@@ -98,6 +101,7 @@ export function createApp(deps: AppDeps): Express {
       db: deps.db,
       billing: deps.billing,
       planChecksPerMinute: deps.planChecksPerMinute ?? 12,
+      apple: deps.apple,
       log,
     }),
   );

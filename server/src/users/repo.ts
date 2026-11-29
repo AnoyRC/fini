@@ -106,19 +106,22 @@ export async function signIn(db: Db, identity: VerifiedIdentity, name: string | 
   }
 }
 
-/** The plan exactly as recorded, before any allowance for a late renewal. */
-export async function recordedPlan(
-  db: Queryable,
-  userId: string,
-): Promise<{ plan: string; expiresAt: Date | null } | null> {
-  const { rows } = await db.query<{ plan: string; plan_expires_at: Date | null }>(
-    "select plan, plan_expires_at from users where id = $1",
-    [userId],
-  );
-  return rows[0] ? { plan: rows[0].plan, expiresAt: rows[0].plan_expires_at } : null;
-}
-
-/** Removes the account and everything tied to it. */
-export async function deleteUser(db: Queryable, userId: string): Promise<void> {
-  await db.query("delete from users where id = $1", [userId]);
+/**
+ * Removes the account and everything tied to it, including its synced data.
+ * Any Apple tokens it held are first moved to the revocation queue, in the
+ * same transaction, and their queue IDs returned.
+ */
+export async function deleteUser(db: Db, userId: string): Promise<string[]> {
+  return withTransaction(db, async (client) => {
+    const { rows } = await client.query<{ id: string }>(
+      `insert into apple_revocations (token, client_id)
+       select apple_refresh_token, apple_client_id
+         from identities
+        where user_id = $1 and apple_refresh_token is not null and apple_client_id is not null
+       returning id`,
+      [userId],
+    );
+    await client.query("delete from users where id = $1", [userId]);
+    return rows.map((row) => row.id);
+  });
 }

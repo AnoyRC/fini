@@ -44,6 +44,7 @@ describe("identity token verification", () => {
       email: "sam@example.com",
       emailVerified: true,
       name: null,
+      audience: AUDIENCE,
     });
   });
 

@@ -3,14 +3,15 @@ import { DotGlyph, LoopGlyph, NoteGlyph, Wordmark } from "@/components/Glyphs";
 import { Nav } from "@/components/Nav";
 import { PhoneVideo } from "@/components/PhoneVideo";
 import { Statement } from "@/components/Statement";
+import { Footer } from "@/components/Footer";
 import { StoreButton } from "@/components/StoreButton";
-import { footerLinks } from "@/lib/site";
+import { navLinks } from "@/lib/site";
 
 /** The order in which the opening screen's pieces arrive. */
 const order = (n: number) => ({ "--order": n }) as CSSProperties;
 
 export default function Home() {
-  const links = footerLinks();
+  const links = navLinks();
 
   return (
     <>
@@ -97,25 +98,7 @@ export default function Home() {
         </section>
       </main>
 
-      <footer className="flex flex-col items-center gap-2 px-5 pb-[clamp(56px,8vw,110px)] text-center font-bold text-black/30">
-        <p className="text-[22px] text-black/15">
-          <Wordmark />
-        </p>
-        {links.length > 0 && (
-          <ul className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-lg sm:text-xl">
-            {links.map((link, index) => (
-              <li key={link.label} className="flex items-center gap-2.5">
-                {index > 0 && <span aria-hidden="true">&bull;</span>}
-                <a href={link.href} className="transition-colors hover:text-black">
-                  {link.label}
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-sm font-semibold sm:text-base">A budget planner for iPhone, iPad and Mac</p>
-        <p className="text-sm font-semibold">&copy; 2026 fini</p>
-      </footer>
+      <Footer />
     </>
   );
 }

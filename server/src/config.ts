@@ -20,6 +20,16 @@ export interface Config {
   /** Set when running behind a proxy, so rate limits see the real client address. */
   trustProxy: number | false;
   revenueCat: RevenueCatConfig;
+  /** Lets the server revoke Apple sign-ins when an account is deleted. Null until the owner adds a key. */
+  appleKey: AppleKeyConfig | null;
+}
+
+/** A Sign in with Apple key from the Apple developer account. */
+export interface AppleKeyConfig {
+  teamId: string;
+  keyId: string;
+  /** The .p8 file's contents (PKCS #8, PEM). */
+  privateKey: string;
 }
 
 /** fini Pro. With no secret key, plans can't be verified and everyone stays free. */
@@ -91,6 +101,22 @@ function readRevenueCat(source: NodeJS.ProcessEnv): RevenueCatConfig {
   };
 }
 
+function readAppleKey(source: NodeJS.ProcessEnv): AppleKeyConfig | null {
+  const teamId = text(source.APPLE_TEAM_ID);
+  const keyId = text(source.APPLE_KEY_ID);
+  // Hosts often keep a multi-line value on one line with \n in it.
+  const privateKey = text(source.APPLE_PRIVATE_KEY)?.replace(/\\n/g, "\n") ?? null;
+  const given = [teamId, keyId, privateKey].filter((value) => value !== null).length;
+  if (given === 0) return null;
+  if (given !== 3 || !teamId || !keyId || !privateKey) {
+    throw new ConfigError("APPLE_TEAM_ID, APPLE_KEY_ID and APPLE_PRIVATE_KEY go together: set all three or none.");
+  }
+  if (!privateKey.includes("BEGIN PRIVATE KEY")) {
+    throw new ConfigError("APPLE_PRIVATE_KEY must be the whole .p8 file, including its BEGIN and END lines.");
+  }
+  return { teamId, keyId, privateKey };
+}
+
 function positiveInt(name: string, value: string | undefined, fallback: number): number {
   if (value === undefined || value === "") return fallback;
   const parsed = Number(value);
@@ -120,11 +146,15 @@ export function readConfig(source: NodeJS.ProcessEnv = process.env): Config {
     port: positiveInt("PORT", source.PORT, 8787),
     databaseUrl,
     jwtSecret: new TextEncoder().encode(secret),
-    accessTokenTtlSeconds: positiveInt("ACCESS_TOKEN_TTL_SECONDS", source.ACCESS_TOKEN_TTL_SECONDS, 15 * 60),
+    // An hour. Every request still checks that the session is open, so
+    // signing out takes effect at once; the length only sets how often the
+    // app has to swap its refresh token.
+    accessTokenTtlSeconds: positiveInt("ACCESS_TOKEN_TTL_SECONDS", source.ACCESS_TOKEN_TTL_SECONDS, 60 * 60),
     refreshTokenTtlDays: positiveInt("REFRESH_TOKEN_TTL_DAYS", source.REFRESH_TOKEN_TTL_DAYS, 60),
     appleAudiences: list(source.APPLE_AUDIENCES),
     googleAudiences: list(source.GOOGLE_AUDIENCES),
     trustProxy,
     revenueCat: readRevenueCat(source),
+    appleKey: readAppleKey(source),
   };
 }

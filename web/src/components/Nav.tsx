@@ -8,11 +8,15 @@ import { Wordmark } from "./Glyphs";
  * The bar that floats at the top once the opening screen has scrolled away.
  * On the opening screen itself it stays out of the way, since the same
  * name and action are already in view there.
+ *
+ * On a page with no opening screen (the privacy policy, the terms), pass
+ * `home`: the bar is always there, and the name leads back to the home page.
  */
-export function Nav({ links, action }: { links: FooterLink[]; action: ReactNode }) {
-  const [shown, setShown] = useState(false);
+export function Nav({ links, action, home }: { links: FooterLink[]; action: ReactNode; home?: string }) {
+  const [shown, setShown] = useState(home !== undefined);
 
   useEffect(() => {
+    if (home !== undefined) return;
     const hero = document.querySelector("[data-hero]");
     if (!hero) return;
     // Shown once less than about two thirds of the opening screen is left.
@@ -21,7 +25,7 @@ export function Nav({ links, action }: { links: FooterLink[]; action: ReactNode 
     });
     observer.observe(hero);
     return () => observer.disconnect();
-  }, []);
+  }, [home]);
 
   return (
     <header
@@ -34,7 +38,11 @@ export function Nav({ links, action }: { links: FooterLink[]; action: ReactNode 
         aria-label="Site"
         className="mx-auto flex h-14 max-w-[1437px] items-center justify-between rounded-full border border-black/[0.06] bg-white/80 pr-1.5 pl-6 backdrop-blur-[20px] sm:h-[72px] sm:pr-3.5 sm:pl-9"
       >
-        <a href="#top" aria-label="fini, back to the top" className="text-[22px] sm:text-[26px]">
+        <a
+          href={home ?? "#top"}
+          aria-label={home !== undefined ? "fini, home" : "fini, back to the top"}
+          className="text-[22px] sm:text-[26px]"
+        >
           <Wordmark />
         </a>
         <div className="flex items-center gap-7">

@@ -12,6 +12,8 @@ export interface VerifiedIdentity {
   email: string | null;
   emailVerified: boolean;
   name: string | null;
+  /** Which of our apps the token was issued for. */
+  audience: string;
 }
 
 /** Where each provider's signing keys come from. Tests supply their own. */
@@ -105,9 +107,14 @@ export async function verifyIdentityToken(
     throw invalid("nonce missing");
   }
 
+  // The token was checked against our list, so one of them is in it.
+  const claimed = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  const audience = claimed.find((value) => typeof value === "string" && options.audiences.includes(value)) ?? options.audiences[0]!;
+
   return {
     provider,
     subject,
+    audience,
     email: text(payload.email)?.toLowerCase() ?? null,
     // Apple sends this as the string "true"; Google as a boolean.
     emailVerified: payload.email_verified === true || payload.email_verified === "true",

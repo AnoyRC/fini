@@ -6,6 +6,9 @@ struct SyncPage: Decodable, Sendable {
     /// The number of the last change returned, or the one asked from.
     var cursor: Int64
     var more: Bool
+    /// Goes up each time the server deletes the account's synced copy (a
+    /// month after Pro ends). Nil from a server that doesn't say.
+    var epoch: Int?
 }
 
 /// fini's sync endpoints. Tests use an in-memory stand-in.

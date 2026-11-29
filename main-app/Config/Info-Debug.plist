@@ -9,6 +9,8 @@
 	<string>$(FINI_GOOGLE_CLIENT_ID)</string>
 	<key>FiniRevenueCatKey</key>
 	<string>$(FINI_REVENUECAT_API_KEY)</string>
+	<key>FiniWebsiteURL</key>
+	<string>$(FINI_WEBSITE_URL)</string>
 	<!-- Debug only: lets the app reach a server on this machine over plain http. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

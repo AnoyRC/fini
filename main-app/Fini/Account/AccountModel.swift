@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import Security
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -15,6 +16,11 @@ struct AccountConfig: Sendable {
     var usesDevIdentities = false
     /// RevenueCat's public key for this build. Nil means there is nothing to buy.
     var revenueCatKey: String?
+    /// fini's website, for the privacy policy and terms. Nil hides those links.
+    var websiteURL: URL?
+
+    var privacyURL: URL? { websiteURL?.appending(path: "privacy") }
+    var termsURL: URL? { websiteURL?.appending(path: "terms") }
 
     /// Reads the values the build put into Info.plist (see `project.yml`).
     static func fromBundle() -> AccountConfig {
@@ -32,7 +38,8 @@ struct AccountConfig: Sendable {
             baseURL: baseURL,
             googleClientID: value("FiniGoogleClientID"),
             usesDevIdentities: LaunchOptions.devSignIn,
-            revenueCatKey: value("FiniRevenueCatKey")
+            revenueCatKey: value("FiniRevenueCatKey"),
+            websiteURL: value("FiniWebsiteURL").flatMap { URL(string: $0) }
         )
     }
 }
@@ -96,6 +103,8 @@ final class AccountModel {
 
     /// How long a confirmed session is trusted before the app asks again.
     static let checkInterval: TimeInterval = 24 * 60 * 60
+    /// How often a plan that lapsed on a device that was syncing is looked at again.
+    static let lapsedCheckInterval: TimeInterval = 15 * 60
 
     init(
         config: AccountConfig,
@@ -111,6 +120,9 @@ final class AccountModel {
             user = saved.user
             refreshToken = saved.refreshToken
             checkedAt = saved.checkedAt
+            if let token = saved.accessToken, let expires = saved.accessTokenExpiresAt {
+                accessToken = (token, expires)
+            }
         }
     }
 
@@ -122,13 +134,21 @@ final class AccountModel {
     var offersApple: Bool {
         guard isAvailable else { return false }
         if config.usesDevIdentities { return true }
-        // Sign in with Apple needs an entitlement that only the iOS build carries.
-        #if os(iOS)
-        return true
-        #else
-        return false
-        #endif
+        return Self.canSignInWithApple
     }
+
+    /// Sign in with Apple needs the build to carry its entitlement. Every iOS
+    /// build does. A Mac build only does when it is signed with the developer
+    /// team; one signed to run locally doesn't, and Apple's sheet would fail.
+    static let canSignInWithApple: Bool = {
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil) else { return false }
+        let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.applesignin" as CFString, nil)
+        return value != nil
+        #else
+        return true
+        #endif
+    }()
 
     var offersGoogle: Bool {
         isAvailable && (config.usesDevIdentities || config.googleClientID != nil)
@@ -146,6 +166,9 @@ final class AccountModel {
         let identityToken: String
         let nonce: String?
         let name: String?
+        /// Apple's one-time code. The server swaps it for a token it uses
+        /// only to revoke the sign-in if the account is deleted.
+        let authorizationCode: String?
         let device: Device
     }
 
@@ -170,7 +193,9 @@ final class AccountModel {
     }
 
     /// Trades an identity token from Apple or Google for a fini session.
-    func completeSignIn(_ provider: Provider, identityToken: String, nonce: String?, name: String?) async throws {
+    func completeSignIn(
+        _ provider: Provider, identityToken: String, nonce: String?, name: String?, authorizationCode: String? = nil
+    ) async throws {
         guard let client else { throw APIError.unavailable }
         let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let reply: SessionReply = try await client.post(
@@ -179,6 +204,7 @@ final class AccountModel {
                 identityToken: identityToken,
                 nonce: nonce,
                 name: cleanName?.isEmpty == false ? cleanName : nil,
+                authorizationCode: authorizationCode,
                 device: Self.device
             )
         )
@@ -236,10 +262,9 @@ final class AccountModel {
     /// Brings the profile and plan up to date when there's a connection.
     /// Called on launch and on returning to the app; safe to call any time.
     ///
-    /// Unless forced, it asks the server at most once a day. Each check swaps
-    /// the refresh token, and a swap whose reply is lost (the app closed
-    /// mid-request, a timeout) leaves this device holding a spent token, which
-    /// the server answers by signing it out. Checking rarely keeps that rare.
+    /// Unless forced, it asks the server at most once a day. A check may need
+    /// a fresh access token, which swaps the refresh token; the server allows
+    /// for a swap whose reply was lost, but there is no reason to swap often.
     func refresh(force: Bool = false) async {
         guard let client, isSignedIn else { return }
         if !force, let checkedAt, now().timeIntervalSince(checkedAt) < Self.checkInterval { return }
@@ -254,6 +279,15 @@ final class AccountModel {
         } catch {
             // Offline, or the server is having trouble: stay signed in.
         }
+    }
+
+    /// For a device that was syncing when the plan lapsed: asks the server
+    /// for the plan again, at most every 15 minutes, while it isn't Pro. The
+    /// server answers this without calling the store, so it costs nothing.
+    func refreshWhileLapsed() async {
+        guard let user, user.plan != .pro else { return }
+        if let checkedAt, now().timeIntervalSince(checkedAt) < Self.lapsedCheckInterval { return }
+        await refresh(force: true)
     }
 
     private struct NoBody: Encodable, Sendable {}
@@ -340,7 +374,13 @@ final class AccountModel {
 
     private func persist() {
         guard let user, let refreshToken else { return }
-        store.save(StoredSession(refreshToken: refreshToken, user: user, checkedAt: checkedAt))
+        store.save(StoredSession(
+            refreshToken: refreshToken,
+            user: user,
+            checkedAt: checkedAt,
+            accessToken: accessToken?.value,
+            accessTokenExpiresAt: accessToken?.expires
+        ))
     }
 
     private func forgetSession() {

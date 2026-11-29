@@ -14,6 +14,61 @@ How to read the labels:
 
 ---
 
+## 0d. Progress, sixth session (2026-11-29): the owner's decisions, and the code still owed
+
+Sync was committed as `94f6412` and pushed to `main`. This session's work is
+**not committed**.
+
+**The owner's answers to section 8:**
+
+| # | Answer |
+|---|---|
+| 1 | Sign in with Apple on the Mac (not account linking) |
+| 5 | One month |
+| 6 | A privacy page and a terms page, in the landing page's design, at `/privacy` and `/terms` |
+
+**Built:**
+
+| Piece | Where | What it does |
+|---|---|---|
+| Apple token revocation | `server/src/auth/apple.ts`, `users/routes.ts`, the app's `AccountViews.swift` | The app sends Apple's `authorizationCode` with the sign-in. With an Apple key set, the server swaps it for Apple's refresh token and stores it encrypted (AES-256-GCM, key derived from `JWT_SECRET`). `DELETE /v1/me` moves the token to `apple_revocations` in the same transaction as the delete, then revokes it. If Apple is down, the account is deleted anyway and the retention job retries. Without the key, nothing changes |
+| Gentler refresh tokens | `server/src/auth/sessions.ts`, `AccountModel.swift`, `SessionStore.swift` | Access tokens last an hour (was 15 min). The app keeps the access token in the Keychain, so a relaunch inside the hour doesn't swap. The token before the current one keeps working until its replacement is first used, so a lost swap reply no longer signs the device out. A set-aside replacement that turns up later ends the session (two holders) |
+| Fewer RevenueCat calls | `server/src/users/current.ts` | Automatic re-checks of a lapsed plan are claimed in `users.plan_rechecked_at`, at most one per five minutes per account, failures included. The app's own `POST /plan/refresh` is never held back |
+| Faster pickup after subscribing again | `SyncEngine.appBecameActive`, `AccountModel.refreshWhileLapsed` | On a device that was syncing and is now free, coming forward asks `GET /v1/me` at most every 15 minutes. That route calls nothing outside the server |
+| One month of keeping (decision 5) | `server/src/retention.ts`, `migrations/004_retention.sql` | See below |
+| Apple sign-in on the Mac (decision 1) | `project.yml`, `Config/Fini.entitlements` (renamed from `Fini-iOS.entitlements`; the rename is staged in git), `AccountModel.canSignInWithApple`, `AccountViews.swift`, `Account/AppleSignInRequest.swift` | With the owner's go-ahead, this Mac was registered in the developer account, and Mac builds are now team-signed ("Mac Team Provisioning Profile: app.fini.Fini") and carry the entitlement. On the Mac, Apple's SwiftUI button keeps a fixed 375×30 size whatever frame it gets, so the Mac shows fini's own button (same style as Google's) that runs the same request through `AppleSignInRequest`. iOS keeps Apple's button. The app still hides the button on a build without the entitlement. Checked by launching the Mac app: the button shows, and Apple's sheet opens |
+| Privacy policy and terms (decision 6): **drafts for the owner to review** | `web/src/app/privacy`, `web/src/app/terms`, `components/LegalPage.tsx`, `Footer.tsx`, `Contact.tsx` | Same bar, type and footer as the home page. Footer links on every page. The text follows the code (30 days, server-readable data, the services involved). One line holds only once the Apple key is set: "asks Apple to end fini's access" on account deletion. No legal entity, jurisdiction or contact address is invented; the contact line comes from `site.contactEmail`. Neither page has had a lawyer's eye |
+| Privacy and terms links in the app | `ProSettingsRows`, new build setting `FINI_WEBSITE_URL` | Shown beside fini Pro once the setting has the site's address. Empty for now, so they are hidden |
+
+**Retention, in detail** (`npm run retention` runs it once; the server runs it a minute after start and every six hours, from `src/index.ts` only, so tests and `dev:fake` never do):
+
+- **Pro ended a month ago:** the account's `sync_records` are deleted. `users.plan_ended_at` is set by `refreshPlan` to the end of the last paid period, and cleared when Pro returns. Before deleting, RevenueCat is asked again, and an account it can't confirm is skipped. With no billing configured, an account recorded as Pro is never deleted. The account's `seq` carries on and `sync_accounts.epoch` goes up. The pull reply now carries `epoch`; a device whose binding has a different epoch marks everything unsent, reads from 0 and sends it all again. A binding saved before epochs existed takes the server's without re-sending.
+- **Entries deleted a month ago:** `data` becomes `{}`, and the stamps and `seq` stay. Only entries, because nothing points at an entry; deleted cards, people, trips, rules and categories stay whole (migration 003 explains why). The app decodes such a record as `SyncDocument.cleared`: a copy on the device is deleted to match, and with no copy it is skipped. A live copy pushed later loses to the delete and gets the cleared copy back.
+- **Apple revocations** still queued are retried.
+- **Sessions** that ended a month ago are deleted.
+
+Migration `004_retention.sql` only adds; it is **applied to production**.
+
+**Tests:** app 109 on iOS and on the Mac (100 + 9), FiniCore 81, server 99 (81 + 18). A Release Mac build signs and builds. The server's new tests use stand-ins for Apple and RevenueCat, and touch only their own accounts.
+
+**Checked in a browser:** `/privacy`, `/terms` and the home page's footer, on desktop and phone sizes, with no console errors; `npm run build` prerenders both pages.
+
+**Still owed by the owner:**
+
+- **Any other Mac** that builds fini must be registered in the developer account too (Xcode's Signing & Capabilities offers "Register Device"; `xcodebuild -allowProvisioningDeviceRegistration` does the same), or team signing fails with "Device … isn't registered". Building from the command line needs `-allowProvisioningUpdates`.
+- **An Apple key for revocation:** `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` in `server/.env.local` (names and where to get them in `.env.example`). Until then deleted accounts' Apple sign-ins are not revoked, which App Review checks.
+- **The website's address** in `FINI_WEBSITE_URL` (`project.yml`), so the app links the policy and terms, and **a contact address** in `web/src/lib/site.ts`. The RevenueCat paywall should link the same two pages.
+- The earlier items in section 10 (RevenueCat keys, hosting, webhook, paywall, `appl_` key).
+
+**Run for real afterwards (same day):**
+
+- **Apple sign-in on the Mac, against `npm run dev` (real Apple token check).** The owner finished Apple's sheet by hand (it belongs to macOS and may ask for Touch ID). The server verified Apple's identity token and made the account; the app showed it "via Apple", free plan. No Apple refresh token was kept, as expected without the Apple key. Then **Delete account** in the app removed it: no Apple identities and no queued revocations were left. The owner's Apple ID still lists fini, since nothing could be revoked without the key. To drive the Mac app's sidebar in the background, select the `AXRow`, not the cell.
+- **Cleared entries and the wipe, end to end on two simulators against `dev:fake`.** iPhone 17 (with `-finiDemo`) and iPad Pro 11 (M5) (blank), signed in as the dev person, both got the same 9 entries. With the iPad closed, Lunch was deleted on the iPhone. The server's own `stripDeletedEntries` was then run for that account with the clock 31 days ahead, which cleared Lunch's data. The reopened iPad deleted its live copy of Lunch to match, with nothing left unsent, and the server kept the cleared copy. Next the plan was set to free and `wipeLapsedAccounts` was run 31 days ahead (with a stand-in RevenueCat reporting no subscription). It deleted all 24 records and moved the epoch from 1 to 2. With Pro back and both apps relaunched (`-finiCheckPlan YES`), both devices re-sent everything within about a minute. The server again held the same 24 records, both stores matched entry for entry, and nothing was doubled or unsent. As designed, the deleted Lunch came back with its data, because devices re-send their full copies; the next retention run clears it again. The scripts were throwaway; the dev account was deleted, fini was uninstalled from both simulators, and they were shut down.
+
+**Still not tested for real:** a real Apple token exchange or revocation (needs the Apple key). Apple's replies were simulated from its documentation.
+
+**Safety of the retention job on this Mac:** `npm run dev` runs `src/index.ts`, so its timer runs against the production database. With no RevenueCat key (as in `.env.local` today) it deletes no synced copies at all. It still clears month-old deleted entries and month-old sessions, which is what the hosted server will do anyway.
+
 ## 0c. Progress, fifth session (2026-11-29): Milestone 5, the proof
 
 **All five checks of Milestone 5 pass.** Backup and sync is built end to end
@@ -271,7 +326,7 @@ Neon branch for development (decision 7 in section 8). *Answered: stay on produc
 
 These come from the owner and from things that went wrong earlier.
 
-- **Do not commit or push unless asked.** The owner makes the commits. Everything after commit `3fc2583` is uncommitted work in the tree (section 3). Never `git clean`, `git checkout .` or `git stash` it away.
+- **Do not commit or push unless asked.** The owner makes the commits. Sync is committed (`94f6412`, on `main`); the sixth session's work is uncommitted in the tree (section 0d). Never `git clean`, `git checkout .` or `git stash` it away.
 - **Do not install on the owner's phone unless asked.** Each request covers one install.
 - **No secrets in chat, in this file, or in command output.** Never print `server/.env.local`. To see what is set, list the names only. Keys that the owner still owes go into that file by the owner's hand.
 - **The owner's email address is private.** It is not the site's contact address and is never sent to an outside service.
@@ -310,13 +365,7 @@ fini/
 └── web/                   landing page (Next.js), see web/README.md
 ```
 
-Git state: three commits, the last is `3fc2583 Add Fini showcase video`.
-Uncommitted and untracked: all of `server/`, `web/`, `.claude/`,
-`main-app/Config/`, `main-app/Fini/Account/`, `main-app/Fini/Pro/`,
-`main-app/Fini/Features/Account/`, `main-app/Fini/Features/Pro/`, the two test
-files `AccountTests.swift` and `ProTests.swift`, and edits to `FiniApp.swift`,
-`RootView.swift`, `Persistence.swift`, `HubView.swift`, `OnboardingView.swift`,
-`project.yml` and the generated project.
+Git state: `main` is at `94f6412 Add accounts, fini Pro, and backup and sync across devices`, pushed to origin. The sixth session's changes (section 0d) are uncommitted. The tree above predates sync; `main-app/Fini/Sync/` and the sync tests are in it too.
 
 ### 3.2 What works [code]
 
@@ -389,7 +438,7 @@ xcodebuild -project Fini.xcodeproj -scheme Fini -destination 'platform=iOS Simul
 ```
 
 ```bash
-xcodebuild -project Fini.xcodeproj -scheme Fini -destination 'platform=macOS' -derivedDataPath /tmp/fini-dd-mac test
+xcodebuild -project Fini.xcodeproj -scheme Fini -destination 'platform=macOS' -derivedDataPath /tmp/fini-dd-mac -allowProvisioningUpdates test
 ```
 
 **The Mac test run hangs if its build folder is inside `~/Documents`,** where
@@ -887,12 +936,12 @@ Then remove the `dev-` accounts from the database.
 
 | # | Decision | Suggested default | Needed by |
 |---|---|---|---|
-| 1 | **The Mac cannot reach an account made with Apple.** Sign in with Apple is iPhone and iPad only, and an Apple sign-in and a Google sign-in are two accounts. Someone who signed in with Apple on the phone cannot sync to the Mac, yet the banner promises it | Add "link another sign-in" (a signed-in person adds Google to the same account; the `identities` table already allows several per account). The other route is to sign the Mac build properly so it can carry Sign in with Apple | Before sync is offered on the Mac |
+| 1 | **The Mac cannot reach an account made with Apple.** Sign in with Apple is iPhone and iPad only, and an Apple sign-in and a Google sign-in are two accounts | Add "link another sign-in", or sign the Mac build properly so it can carry Sign in with Apple | **Decided 2026-11-29: Sign in with Apple on the Mac.** Built; Mac builds are team-signed (section 0d) |
 | 2 | A device with its own data signs in to an account that also has data | Two choices: replace this device's data, or not now. No merging of two ledgers in v1: fini cannot tell that both recorded the same lunch, so a merge would count it twice | Milestone 3 |
 | 3 | What "Erase all data" does once sync is on | Signed in and syncing: erase everywhere, by deleting every entry, rule, card, person and trip through sync and resetting the profile (the profile itself is never deleted, since a delete is final). Signed out: this device only | Milestone 4 |
 | 4 | Pro runs out | Sync pauses in both directions. Data stays on each device and on the server. Subscribing again resumes | Milestone 1 |
-| 5 | How long the server keeps data after Pro ends, and deleted records | Until the account is deleted. Revisit when there are real users | Before launch |
-| 6 | Money data on the server is readable by whoever runs the server (protected in transit and at rest, not end-to-end encrypted) | Accept for v1 and say so in the privacy policy, which has to exist before this ships | Before launch |
+| 5 | How long the server keeps data after Pro ends, and deleted records | Until the account is deleted | **Decided 2026-11-29: one month.** Built as `retention.ts` (section 0d) |
+| 6 | Money data on the server is readable by whoever runs the server (protected in transit and at rest, not end-to-end encrypted) | Accept for v1 and say so in the privacy policy | **Decided 2026-11-29:** privacy and terms pages at `/privacy` and `/terms`, which say so |
 | 7 | A Neon branch for development and tests | Yes | **Decided 2026-11-29: no, use production.** `003_sync.sql` is applied there |
 
 ---
@@ -909,6 +958,7 @@ Rare cases this plan does not handle. Do not design for them without a reason.
 - Applying a first sync of several thousand rows runs on the main thread and may pause the app for a moment.
 - Rows created in the same millisecond (the poster posting several at once) tie on `createdAt`, so two devices may list them in a different order.
 - Other devices notice a change within about a minute of coming forward, not at once.
+- Someone holding a copy of the refresh token before a device's current one can use it once, while the device hasn't yet used its current one. When the device next swaps, the session ends for both. This is the price of not signing out a device whose swap reply was lost.
 
 ---
 
@@ -927,10 +977,11 @@ By the owner:
 
 Before launch, about sync:
 
-- `requirePro` re-asks RevenueCat on every sync request while a recorded Pro period is past its end and not yet downgraded. `/v1/me` does that about once a day; sync asks about once a minute. Consider remembering a failed or recent check for a few minutes.
+- ~~`requirePro` re-asks RevenueCat on every sync request~~ Done in the sixth session (0d).
 
 Code, separate from sync:
 
-- Apple token revocation when an account is deleted.
-- A privacy policy page on the website.
-- Account linking, if decision 1 goes that way.
+- ~~Apple token revocation when an account is deleted.~~ Built (0d); needs the owner's Apple key.
+- ~~A privacy policy page on the website.~~ Built, with terms (0d).
+- Account linking is not needed: decision 1 went the other way.
+- For the Mac App Store, the Mac build will need the App Sandbox with outgoing network access. Turning the sandbox on moves the Mac's store into the app's container, so a Mac that already holds data would start empty. Plan a move of the store file before doing it.

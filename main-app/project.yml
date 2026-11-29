@@ -61,7 +61,6 @@ targets:
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         ENABLE_PREVIEWS: YES
-        "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
         # Accounts. Both end up in Info.plist (see Config/Info-*.plist).
         # The server the app talks to. Empty hides everything account-related.
         FINI_API_BASE_URL: ""
@@ -71,10 +70,18 @@ targets:
         # RevenueCat's public key for fini Pro. Empty means there is nothing
         # to buy, and the app says Pro is "Soon".
         FINI_REVENUECAT_API_KEY: ""
-        # Sign in with Apple, on iOS and iPadOS only: the Mac build is ad-hoc
-        # signed and can't carry the entitlement. Remove this line if your
-        # Apple developer team can't use the capability.
-        "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": Config/Fini-iOS.entitlements
+        # fini's website, such as "https://example.com". Its /privacy and
+        # /terms pages are linked beside fini Pro, as the App Store requires
+        # for subscriptions. Empty hides the links.
+        FINI_WEBSITE_URL: ""
+        # Sign in with Apple, on every platform. The Mac build is signed with
+        # the developer team so it can carry the entitlement; that needs the
+        # Mac you build on registered in the developer account (Xcode's
+        # Signing & Capabilities offers it, or pass
+        # -allowProvisioningDeviceRegistration to xcodebuild). A Mac build
+        # without the entitlement still runs and hides the Apple button
+        # (AccountModel.canSignInWithApple).
+        CODE_SIGN_ENTITLEMENTS: Config/Fini.entitlements
       configs:
         Debug:
           INFOPLIST_FILE: Config/Info-Debug.plist

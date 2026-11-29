@@ -9,6 +9,10 @@ struct StoredSession: Codable, Equatable, Sendable {
     /// When the server last confirmed this session. Optional so sessions saved
     /// before this field existed still load.
     var checkedAt: Date?
+    /// The current access token and when it runs out, so a relaunch within
+    /// its hour doesn't have to swap the refresh token for a new one.
+    var accessToken: String?
+    var accessTokenExpiresAt: Date?
 }
 
 protocol SessionStoring: Sendable {

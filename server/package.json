@@ -2,7 +2,7 @@
   "name": "fini-server",
   "version": "0.1.0",
   "private": true,
-  "description": "API for fini: sign-in and, later, fini Pro sync",
+  "description": "API for fini: sign-in, fini Pro and its backup and sync",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -14,6 +14,8 @@
     "dev:fake": "tsx dev/server.ts",
     "migrate": "node dist/bin/migrate.js",
     "migrate:dev": "tsx src/bin/migrate.ts",
+    "retention": "node dist/bin/retention.js",
+    "retention:dev": "tsx src/bin/retention.ts",
     "typecheck": "tsc -p tsconfig.check.json",
     "test": "node --import tsx --test \"test/**/*.test.ts\""
   },

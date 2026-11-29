@@ -167,3 +167,76 @@ body {
     animation: none;
   }
 }
+
+/* ---------- Pages of reading (privacy, terms) ---------- */
+
+.legal-title {
+  font-size: clamp(2.5rem, 6.4vw, 5rem);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.legal-summary {
+  font-size: clamp(1.25rem, 2.2vw, 1.625rem);
+  font-weight: 600;
+  line-height: 1.35;
+  color: rgb(0 0 0 / 0.55);
+  text-wrap: pretty;
+}
+
+.legal {
+  font-size: clamp(1.0625rem, 1.3vw, 1.1875rem);
+  line-height: 1.6;
+  color: rgb(0 0 0 / 0.72);
+}
+
+.legal h2 {
+  margin-top: 2.6em;
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: #000000;
+  text-wrap: balance;
+}
+
+.legal h2:first-child {
+  margin-top: 0;
+}
+
+.legal p,
+.legal ul {
+  margin-top: 1em;
+}
+
+.legal ul {
+  padding-left: 1.2em;
+  list-style: disc;
+}
+
+.legal li + li {
+  margin-top: 0.45em;
+}
+
+.legal li::marker {
+  color: var(--color-coral);
+}
+
+.legal strong {
+  font-weight: 650;
+  color: #000000;
+}
+
+.legal a {
+  color: #000000;
+  text-decoration: underline;
+  text-decoration-color: rgb(0 0 0 / 0.25);
+  text-underline-offset: 0.18em;
+  transition: text-decoration-color 0.2s;
+}
+
+.legal a:hover {
+  text-decoration-color: var(--color-coral);
+}

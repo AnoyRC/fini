@@ -17,6 +17,7 @@ final class MemorySyncServer: SyncServer {
     private(set) var seq: Int64 = 0
     private(set) var pulls = 0
     private(set) var pushes = 0
+    private(set) var epoch = 1
 
     var offline = false
     var failPushes = false
@@ -38,7 +39,9 @@ final class MemorySyncServer: SyncServer {
         try check()
         let newer = records.values.filter { $0.seq > after }.sorted { $0.seq < $1.seq }
         let page = Array(newer.prefix(limit))
-        return SyncPage(changes: page.map(\.change), cursor: page.last?.seq ?? after, more: newer.count > limit)
+        return SyncPage(
+            changes: page.map(\.change), cursor: page.last?.seq ?? after, more: newer.count > limit, epoch: epoch
+        )
     }
 
     func push(_ changes: [SyncChange]) async throws -> [SyncChange] {
@@ -76,6 +79,24 @@ final class MemorySyncServer: SyncServer {
 
     func record(_ id: UUID) -> SyncChange? {
         records.values.first { $0.change.id == id }?.change
+    }
+
+    /// What the retention job does a month after Pro ends: every record goes,
+    /// the counter carries on, and the epoch goes up.
+    func wipe() {
+        records.removeAll()
+        epoch += 1
+    }
+
+    /// What the retention job does to an entry deleted a month ago: its
+    /// stamps and number stay, what it said goes.
+    func clearDeleted(_ id: UUID) {
+        guard let (at, found) = records.first(where: { $0.value.change.id == id }), found.change.deletedAt != nil else {
+            return
+        }
+        var change = found.change
+        change.data = .cleared(change.collection)
+        records[at] = (found.seq, change)
     }
 }
 
@@ -118,6 +139,8 @@ final class FakeAccount: SyncAccount {
     }
 
     func recheckPlan() async { planChecks += 1 }
+    private(set) var lapsedChecks = 0
+    func recheckPlanIfLapsed() async { lapsedChecks += 1 }
 }
 
 /// One device: its own store and engine, against a shared server.
@@ -566,6 +589,132 @@ private func expectNoDoubledOccurrences(_ store: FiniStore, sourceLocation: Sour
         await device.sync()
         #expect(device.engine.status == .needsChoice(.otherAccount(accountHasData: true)))
         #expect(!device.engine.choiceDismissed)
+    }
+
+    // MARK: How long the server keeps things
+
+    @Test func aWipedServerCopyIsSentAgainByEveryDevice() async throws {
+        let (server, _, a, b, _) = try await twoDevices()
+        let held = server.records.count
+        let numberBefore = server.seq
+        server.wipe()
+
+        await a.sync()
+        #expect(a.engine.status == .idle)
+        #expect(server.records.count == held, "A sent everything again")
+        #expect(server.seq > numberBefore, "and it took new numbers")
+        #expect(a.bindings.load()?.epoch == 2)
+
+        // B sends its copy too; the merge rule finds nothing to change.
+        b.store.addEntry(EntryDraft(amountMinor: rs(60), day: DayKey(20_261_205), title: "Tea"))
+        await b.sync()
+        await a.sync()
+        #expect(b.bindings.load()?.epoch == 2)
+        expectSameMoney(a.store, b.store, "after both sent everything again")
+        #expect(a.store.liveEntries().contains { $0.title == "Tea" })
+
+        // Once in step, a round sends nothing.
+        let pushes = server.pushes
+        await a.sync()
+        #expect(server.pushes == pushes)
+    }
+
+    @Test func aBindingFromBeforeEpochsTakesTheServersWithoutSendingAgain() async throws {
+        let (server, _, a, _, _) = try await twoDevices()
+        var binding = try #require(a.bindings.load())
+        binding.epoch = nil
+        a.bindings.save(binding)
+        let pushes = server.pushes
+        await a.sync()
+        #expect(a.bindings.load()?.epoch == 1)
+        #expect(server.pushes == pushes)
+    }
+
+    @Test func aClearedDeleteDeletesTheCopyHereAndIsSkippedWhereThereIsNone() async throws {
+        let (server, account, a, b, _) = try await twoDevices()
+        let lunch = try #require(a.store.liveEntries().first { $0.title == "Lunch" })
+        let id = lunch.id
+        a.store.deleteEntry(lunch)
+        await a.sync()
+        server.clearDeleted(id)
+        #expect(server.record(id)?.data == .cleared(.entry))
+
+        // B still has it, and deletes it to match.
+        await b.sync()
+        #expect(b.engine.status == .idle)
+        #expect(!b.store.liveEntries().contains { $0.id == id })
+        expectSameMoney(a.store, b.store, "after B took the cleared delete")
+
+        // A new device never had it, and has nothing to delete.
+        let c = try Device(server: server, account: account)
+        await c.sync()
+        #expect(c.engine.status == .idle)
+        #expect(!c.store.liveEntries().contains { $0.id == id })
+        expectSameMoney(a.store, c.store, "on a new device")
+    }
+
+    @Test func aLiveCopyOfAClearedEntryLosesToTheDelete() async throws {
+        let (server, account, a, _, _) = try await twoDevices()
+        let lunch = try #require(a.store.liveEntries().first { $0.title == "Lunch" })
+        let id = lunch.id
+        a.store.deleteEntry(lunch)
+        await a.sync()
+        server.clearDeleted(id)
+
+        // A new device makes a row with the same ID, as the poster does for
+        // an occurrence whose delete it never saw, and sends it.
+        let c = try Device(server: server, account: account)
+        await c.sync()
+        c.store.addEntry(EntryDraft(amountMinor: rs(450), day: DayKey(20_261_205), title: "Lunch again"))
+        let again = try #require(c.store.liveEntries().first { $0.title == "Lunch again" })
+        again.id = id
+        c.store.save()
+        tick()
+        await c.sync()
+
+        #expect(c.engine.status == .idle)
+        #expect(!c.store.liveEntries().contains { $0.id == id }, "the delete stands")
+        #expect(server.record(id)?.data == .cleared(.entry))
+        expectSameMoney(a.store, c.store, "after the delete won")
+    }
+
+    @Test func aLapsedPlanOnASyncingDeviceIsCheckedWhenTheAppComesForward() async throws {
+        let server = MemorySyncServer()
+        let account = FakeAccount()
+        let a = try Device(server: server, account: account)
+        await a.sync()
+        let bed = a.bed
+        let engine = SyncEngine(
+            store: bed.store, server: server, bindings: a.bindings, account: account, automatic: true
+        )
+        account.syncIsPro = false
+        engine.appBecameActive()
+        engine.appWentToBackground()
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(account.lapsedChecks == 1)
+
+        // A device that never synced with this account doesn't ask.
+        a.bindings.clear()
+        let fresh = SyncEngine(
+            store: bed.store, server: server, bindings: a.bindings, account: account, automatic: true
+        )
+        fresh.appBecameActive()
+        fresh.appWentToBackground()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(account.lapsedChecks == 1)
+    }
+
+    @Test func aRecordWithNothingInItReadsAsClearedOnlyWhenDeleted() throws {
+        let id = UUID()
+        let cleared = #"{"collection":"entry","id":"\#(id.uuidString.lowercased())","updatedAt":5,"deletedAt":5,"data":{}}"#
+        let change = try JSONDecoder().decode(SyncChange.self, from: Data(cleared.utf8))
+        #expect(change.data == .cleared(.entry))
+        #expect(change.id == id)
+        #expect(change.deletedAt == 5)
+
+        let live = #"{"collection":"entry","id":"\#(id.uuidString.lowercased())","updatedAt":5,"deletedAt":null,"data":{}}"#
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(SyncChange.self, from: Data(live.utf8)) }
     }
 
     @Test func batchesStayUnderTheServersLimits() throws {

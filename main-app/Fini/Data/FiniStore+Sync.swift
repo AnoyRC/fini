@@ -251,6 +251,12 @@ extension FiniStore {
 
         let row: any SyncedModel
         switch change.data {
+        case .cleared:
+            // Only the fact that it was deleted is left. A copy here is
+            // deleted to match; with no copy here there is nothing to do.
+            guard let existing = rows.row(change.collection, change.id) else { return }
+            row = existing
+
         case .profile(let doc):
             let profile = rows.profiles[change.id] ?? {
                 let made = Profile(currencyCode: doc.currencyCode, openingDayKey: doc.openingDayKey)

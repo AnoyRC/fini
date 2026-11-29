@@ -12,12 +12,16 @@ protocol SyncAccount: AnyObject {
     var syncIsPro: Bool { get }
     /// Asks the server to check the plan again.
     func recheckPlan() async
+    /// Asks the server for the plan, at most every few minutes, while it
+    /// isn't Pro. Costs the server nothing to answer.
+    func recheckPlanIfLapsed() async
 }
 
 extension AccountModel: SyncAccount {
     var syncUserID: String? { user?.id }
     var syncIsPro: Bool { user?.plan == .pro }
     func recheckPlan() async { await verifyPlan() }
+    func recheckPlanIfLapsed() async { await refreshWhileLapsed() }
 }
 
 /// fini Pro backup and sync: keeps this device's store in step with the
@@ -156,6 +160,13 @@ final class SyncEngine {
     /// The app came to the front: sync now, then about once a minute.
     func appBecameActive() {
         guard automatic else { return }
+        if !isOn, let user = account.syncUserID, boundUserID == user {
+            // This device was syncing and the plan has since lapsed. If the
+            // person has subscribed again (on another device, or the App
+            // Store renewed late), find out soon rather than at the daily
+            // check. The account model keeps this to every few minutes.
+            Task { await account.recheckPlanIfLapsed() }
+        }
         ticker?.cancel()
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -275,15 +286,26 @@ final class SyncEngine {
     }
 
     private func regularRound(user: String, binding: SyncBinding) async throws {
-        let (incoming, cursor) = try await pullAll(after: binding.cursor, user: user)
+        var (incoming, cursor, epoch) = try await pullAll(after: binding.cursor, user: user)
         try checkStillSyncing(user)
+
+        if let current = epoch, let known = binding.epoch, current != known {
+            // The server deleted this account's copy (Pro ended a month
+            // ago) and the person has subscribed again. Everything here is
+            // sent again; whatever another device has already sent back is
+            // read from the start and merged by the usual rule. If this
+            // round fails, the next one does the same again.
+            store.silencingLocalSaves { store.markAllUnsent() }
+            (incoming, cursor, epoch) = try await pullAll(after: 0, user: user)
+            try checkStillSyncing(user)
+        }
 
         // From here to the save there is no await: the poster can't run
         // while rules have arrived and their entries haven't.
         store.silencingLocalSaves {
             takeByMergeRule(incoming)
         }
-        saveBinding(SyncBinding(userID: user, cursor: cursor, lastSyncedAt: binding.lastSyncedAt))
+        saveBinding(SyncBinding(userID: user, cursor: cursor, lastSyncedAt: binding.lastSyncedAt, epoch: epoch ?? binding.epoch))
         store.silencingLocalSaves { afterApply() }
 
         try await pushUnsent(user: user)
@@ -318,7 +340,7 @@ final class SyncEngine {
     /// beat the account's real setup.
     private func firstSync(user: String) async throws {
         let syncedWithAnother = bindings.load() != nil
-        let (incoming, cursor) = try await pullAll(after: 0, user: user)
+        let (incoming, cursor, epoch) = try await pullAll(after: 0, user: user)
         try checkStillSyncing(user)
 
         let deviceHasData = store.hasUserData()
@@ -347,7 +369,7 @@ final class SyncEngine {
         }
         // Bound before anything is sent: if the send fails, the next round
         // is a normal one and sends the rest, rather than asking again.
-        saveBinding(SyncBinding(userID: user, cursor: cursor, lastSyncedAt: nil))
+        saveBinding(SyncBinding(userID: user, cursor: cursor, lastSyncedAt: nil, epoch: epoch))
         store.silencingLocalSaves { afterApply() }
 
         try await pushUnsent(user: user)
@@ -361,7 +383,7 @@ final class SyncEngine {
         defer { running = false }
         status = .syncing
         do {
-            let (incoming, cursor) = try await pullAll(after: 0, user: user)
+            let (incoming, cursor, epoch) = try await pullAll(after: 0, user: user)
             try checkStillSyncing(user)
             choiceUserID = nil
             onWillReplace?()
@@ -370,7 +392,7 @@ final class SyncEngine {
                 store.markAllUnsent()
                 store.applySynced(incoming)
             }
-            saveBinding(SyncBinding(userID: user, cursor: cursor, lastSyncedAt: nil))
+            saveBinding(SyncBinding(userID: user, cursor: cursor, lastSyncedAt: nil, epoch: epoch))
             store.silencingLocalSaves { afterApply() }
             try await pushUnsent(user: user)
             finished(user: user)
@@ -406,7 +428,7 @@ final class SyncEngine {
             switch change.data {
             case .entry, .rule, .card, .persona, .trip: true
             case .profile(let doc): doc.onboardingDone
-            case .category: false
+            case .category, .cleared: false
             }
         }
     }
@@ -414,20 +436,22 @@ final class SyncEngine {
     /// Every page since `after`, held in memory. Nothing is applied until
     /// all of it is here. A record changed while paging can come twice; only
     /// its latest copy is kept.
-    private func pullAll(after start: Int64, user: String) async throws -> ([SyncChange], Int64) {
+    private func pullAll(after start: Int64, user: String) async throws -> ([SyncChange], Int64, Int?) {
         var all: [SyncChange] = []
         var cursor = start
+        var epoch: Int?
         var more = true
         while more {
             let page = try await server.pull(after: cursor, limit: Self.pageSize)
             try checkStillSyncing(user)
             all += page.changes
             cursor = page.cursor
+            epoch = page.epoch ?? epoch
             more = page.more && !page.changes.isEmpty
         }
         var seen = Set<String>()
         let latest = all.reversed().filter { seen.insert("\($0.collection.rawValue)/\($0.id)").inserted }
-        return (latest.reversed(), cursor)
+        return (latest.reversed(), cursor, epoch)
     }
 
     /// Sends every unsent row in batches. For each batch, the server's

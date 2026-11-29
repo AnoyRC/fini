@@ -338,13 +338,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Config/Fini-iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = Config/Fini.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				ENABLE_PREVIEWS = YES;
 				FINI_API_BASE_URL = "http://localhost:8787";
 				FINI_GOOGLE_CLIENT_ID = "811705183771-j0vtf5a2arnb5lerei5u6k9pj8l8vmlv.apps.googleusercontent.com";
 				FINI_REVENUECAT_API_KEY = test_vjbxZhwBnIEsZviiWwprvKiAWiO;
+				FINI_WEBSITE_URL = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Info-Debug.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = fini;
@@ -397,13 +397,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphone*]" = "Config/Fini-iOS.entitlements";
+				CODE_SIGN_ENTITLEMENTS = Config/Fini.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				ENABLE_PREVIEWS = YES;
 				FINI_API_BASE_URL = "https://finiapi.anoy.cc";
 				FINI_GOOGLE_CLIENT_ID = "811705183771-j0vtf5a2arnb5lerei5u6k9pj8l8vmlv.apps.googleusercontent.com";
 				FINI_REVENUECAT_API_KEY = "";
+				FINI_WEBSITE_URL = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Info-Release.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = fini;

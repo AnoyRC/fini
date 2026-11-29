@@ -13,6 +13,12 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String: Answer] = [:]
     private var log: [String] = []
+    private var sent: [String: Data] = [:]
+
+    /// The last body sent to a path, as JSON.
+    func body(_ path: String) -> [String: Any]? {
+        lock.withLock { sent[path] }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
 
     /// The paths requested so far, in order, as "METHOD /path".
     var requests: [String] { lock.withLock { log } }
@@ -25,6 +31,7 @@ final class StubTransport: HTTPTransport, @unchecked Sendable {
         let path = request.url?.path ?? ""
         let answer = lock.withLock { () -> Answer? in
             log.append("\(request.httpMethod ?? "GET") \(path)")
+            if let body = request.httpBody { sent[path] = body }
             return answers[path]
         }
         switch answer {
@@ -164,6 +171,63 @@ let accountTestConfig = AccountConfig(baseURL: URL(string: "https://api.fini.tes
         #expect(transport.requests == ["POST /v1/auth/refresh", "GET /v1/me"])
         #expect(stale.load()?.refreshToken == "refresh-2")
         #expect(stale.load()?.checkedAt == start)
+    }
+
+    @Test func keepsTheAccessTokenSoARelaunchDoesNotSwapTheRefreshToken() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let transport = StubTransport()
+        transport.set("/v1/auth/apple", .reply(status: 200, json: sessionJSON(expiresIn: 3600)))
+        transport.set("/v1/me", .reply(status: 200, json: #"{"user":\#(userJSON)}"#))
+        let store = MemorySessionStore()
+        let first = AccountModel(config: accountTestConfig, store: store, transport: transport, now: { start })
+        try await first.completeSignIn(.apple, identityToken: "token", nonce: nil, name: nil)
+        #expect(store.load()?.accessToken == "access-1")
+
+        // Launched again half an hour later: the saved access token still works.
+        let relaunched = AccountModel(
+            config: accountTestConfig, store: store, transport: transport, now: { start.addingTimeInterval(1800) }
+        )
+        await relaunched.refresh(force: true)
+        #expect(transport.requests == ["POST /v1/auth/apple", "GET /v1/me"])
+        #expect(store.load()?.refreshToken == "refresh-1")
+    }
+
+    @Test func sendsApplesOneTimeCodeWithTheSignIn() async throws {
+        let transport = StubTransport()
+        transport.set("/v1/auth/apple", .reply(status: 200, json: sessionJSON()))
+        let account = AccountModel(config: accountTestConfig, store: MemorySessionStore(), transport: transport)
+        try await account.completeSignIn(.apple, identityToken: "token", nonce: "n", name: nil, authorizationCode: "c.123")
+        #expect(transport.body("/v1/auth/apple")?["authorizationCode"] as? String == "c.123")
+    }
+
+    @Test func aLapsedPlanIsAskedAboutAtMostEveryFifteenMinutes() async {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let transport = StubTransport()
+        transport.set("/v1/auth/refresh", .reply(status: 200, json: sessionJSON(access: "access-2", refresh: "refresh-2")))
+        transport.set("/v1/me", .reply(status: 200, json: #"{"user":\#(userJSON)}"#))
+
+        let recent = MemorySessionStore(
+            StoredSession(refreshToken: "refresh-1", user: ana, checkedAt: start.addingTimeInterval(-5 * 60))
+        )
+        await AccountModel(config: accountTestConfig, store: recent, transport: transport, now: { start })
+            .refreshWhileLapsed()
+        #expect(transport.requests.isEmpty)
+
+        var proUser = ana
+        proUser.plan = .pro
+        let pro = MemorySessionStore(
+            StoredSession(refreshToken: "refresh-1", user: proUser, checkedAt: start.addingTimeInterval(-3600))
+        )
+        await AccountModel(config: accountTestConfig, store: pro, transport: transport, now: { start })
+            .refreshWhileLapsed()
+        #expect(transport.requests.isEmpty, "a Pro plan waits for the daily check")
+
+        let due = MemorySessionStore(
+            StoredSession(refreshToken: "refresh-1", user: ana, checkedAt: start.addingTimeInterval(-20 * 60))
+        )
+        await AccountModel(config: accountTestConfig, store: due, transport: transport, now: { start })
+            .refreshWhileLapsed()
+        #expect(transport.requests == ["POST /v1/auth/refresh", "GET /v1/me"])
     }
 
     @Test func aSessionSavedBeforeTheCheckDateExistedStillLoads() throws {

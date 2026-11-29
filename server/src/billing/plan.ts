@@ -87,6 +87,12 @@ export async function refreshPlan(db: Queryable, billing: Billing, userId: strin
             plan_store      = $4,
             plan_product    = $5,
             plan_checked_at = now(),
+            -- When Pro stopped: the end of the last paid period, set by the
+            -- first check that finds it gone and cleared the moment it is
+            -- back. The month of keeping a synced copy counts from here.
+            plan_ended_at   = case when $2 = 'pro' then null
+                                   when plan = 'pro' then least(now(), coalesce(plan_expires_at, now()))
+                                   else plan_ended_at end,
             updated_at      = now()
       where id = $1`,
     [userId, decision.plan, decision.expiresAt, decision.store, decision.product],
@@ -100,6 +106,12 @@ export async function refreshPlan(db: Queryable, billing: Billing, userId: strin
  * missed one is picked up at the next check; this covers the gap.
  */
 export const PLAN_GRACE_MS = 3 * 24 * 60 * 60 * 1000;
+
+/**
+ * How long after one automatic re-check the next may run. The app's own
+ * "check my plan" (after a purchase or restore) is never held back by this.
+ */
+export const RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 /** True when a paid period has ended and RevenueCat should be asked again. */
 export function needsRecheck(plan: string, expiresAt: Date | null, now = Date.now()): boolean {

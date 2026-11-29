@@ -38,9 +38,14 @@ enum SyncDocument: Equatable, Sendable {
     case trip(TripDoc)
     case rule(RuleDoc)
     case entry(EntryDoc)
+    /// A record deleted long enough ago that the server has removed what it
+    /// said, keeping only its ID and stamps (see the server's retention.ts).
+    /// It only ever arrives; this device never sends one.
+    case cleared(SyncCollection)
 
     var collection: SyncCollection {
         switch self {
+        case .cleared(let collection): collection
         case .profile: .profile
         case .category: .category
         case .persona: .persona
@@ -170,6 +175,14 @@ extension SyncChange: Codable {
         case badID(String)
     }
 
+    /// Reads whatever keys an object has, to tell an empty one apart.
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Keys.self)
         let text = try container.decode(String.self, forKey: .id)
@@ -177,7 +190,12 @@ extension SyncChange: Codable {
         self.id = id
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         deletedAt = try container.decodeIfPresent(Int64.self, forKey: .deletedAt)
-        switch try container.decode(SyncCollection.self, forKey: .collection) {
+        let collection = try container.decode(SyncCollection.self, forKey: .collection)
+        if deletedAt != nil, try container.nestedContainer(keyedBy: AnyKey.self, forKey: .data).allKeys.isEmpty {
+            data = .cleared(collection)
+            return
+        }
+        switch collection {
         case .profile: data = .profile(try container.decode(ProfileDoc.self, forKey: .data))
         case .category: data = .category(try container.decode(CategoryDoc.self, forKey: .data))
         case .persona: data = .persona(try container.decode(PersonaDoc.self, forKey: .data))
@@ -203,6 +221,7 @@ extension SyncChange: Codable {
         case .trip(let doc): try container.encode(doc, forKey: .data)
         case .rule(let doc): try container.encode(doc, forKey: .data)
         case .entry(let doc): try container.encode(doc, forKey: .data)
+        case .cleared: _ = container.nestedContainer(keyedBy: AnyKey.self, forKey: .data)
         }
     }
 }

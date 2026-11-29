@@ -476,8 +476,12 @@ describe("fini Pro API", { skip: hasDatabase ? false : "DATABASE_URL is not set"
 
   it("checks again by itself once a paid period has ended, and allows a late renewal some grace", async () => {
     const session = await signIn("ivy");
+    // A new expiry also clears the last automatic check, as if minutes had passed.
     const setExpiry = (at: number) =>
-      db.query("update users set plan = 'pro', plan_expires_at = $2 where id = $1", [session.user.id, new Date(at)]);
+      db.query("update users set plan = 'pro', plan_expires_at = $2, plan_rechecked_at = null where id = $1", [
+        session.user.id,
+        new Date(at),
+      ]);
 
     // Ended an hour ago, and RevenueCat shows the renewal.
     await setExpiry(Date.now() - 60 * 60 * 1000);
@@ -496,15 +500,45 @@ describe("fini Pro API", { skip: hasDatabase ? false : "DATABASE_URL is not set"
     await setExpiry(Date.now() - 60 * 60 * 1000);
     customers.set(session.user.id, { status: 503 });
     assert.equal((await me(session)).plan, "pro");
+    assert.equal(reads(session.user.id), 1);
+
+    // Asked again at once: the failed check counts, so RevenueCat is left
+    // alone for a few minutes instead of being asked on every request.
+    assert.equal((await me(session)).plan, "pro");
+    assert.equal(reads(session.user.id), 1);
 
     // Ended longer ago than the grace allows, and still no word: free.
-    await setExpiry(Date.now() - PLAN_GRACE_MS - 60 * 1000);
+    const endedAt = Date.now() - PLAN_GRACE_MS - 60 * 1000;
+    await setExpiry(endedAt);
     assert.equal((await me(session)).plan, "free");
 
-    // RevenueCat is back and says it lapsed: recorded as free.
+    // RevenueCat is back and says it lapsed: recorded as free, with the end
+    // of the paid period as the day Pro ended.
+    await db.query("update users set plan_rechecked_at = null where id = $1", [session.user.id]);
     customers.set(session.user.id, { subscriptions: [] });
     assert.equal((await me(session)).plan, "free");
-    const stored = await db.query("select plan from users where id = $1", [session.user.id]);
-    assert.equal(stored.rows[0].plan, "free");
+    const stored = await db.query<{ plan: string; plan_ended_at: Date | null }>(
+      "select plan, plan_ended_at from users where id = $1",
+      [session.user.id],
+    );
+    assert.equal(stored.rows[0]!.plan, "free");
+    assert.equal(stored.rows[0]!.plan_ended_at?.getTime(), endedAt);
+
+    // Subscribing again clears it.
+    customers.set(session.user.id, { subscriptions: [rcSubscription({ endsAt: Date.now() + 30 * DAY })] });
+    assert.equal((await refresh(session)).json.user.plan, "pro");
+    const back = await db.query("select plan_ended_at from users where id = $1", [session.user.id]);
+    assert.equal(back.rows[0].plan_ended_at, null);
+  });
+
+  it("never holds back the app's own plan check", async () => {
+    const session = await signIn("jay");
+    await db.query(
+      "update users set plan = 'pro', plan_expires_at = $2, plan_rechecked_at = now() where id = $1",
+      [session.user.id, new Date(Date.now() - 60 * 60 * 1000)],
+    );
+    customers.set(session.user.id, { subscriptions: [rcSubscription({ endsAt: Date.now() + 30 * DAY })] });
+    assert.equal((await refresh(session)).status, 200);
+    assert.equal(reads(session.user.id), 1);
   });
 });

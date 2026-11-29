@@ -9,5 +9,7 @@
 	<string>$(FINI_GOOGLE_CLIENT_ID)</string>
 	<key>FiniRevenueCatKey</key>
 	<string>$(FINI_REVENUECAT_API_KEY)</string>
+	<key>FiniWebsiteURL</key>
+	<string>$(FINI_WEBSITE_URL)</string>
 </dict>
 </plist>

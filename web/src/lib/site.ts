@@ -31,11 +31,19 @@ export const site = {
 
 export type FooterLink = { label: string; href: string };
 
-/** The footer's links: only the ones that have somewhere to go. */
-export function footerLinks(): FooterLink[] {
+/** The day the privacy policy and terms last changed. Shown on both pages. */
+export const legalUpdated = "29 November 2026";
+
+/** The links in the floating bar: only the ones that have somewhere to go. */
+export function navLinks(): FooterLink[] {
   const links: FooterLink[] = [];
   if (site.appStoreUrl) links.push({ label: "App Store", href: site.appStoreUrl });
   if (site.contactEmail) links.push({ label: "Contact", href: `mailto:${site.contactEmail}` });
   if (site.xUrl) links.push({ label: "X", href: site.xUrl });
   return links;
+}
+
+/** The footer's links: the same, plus the privacy policy and terms. */
+export function footerLinks(): FooterLink[] {
+  return [...navLinks(), { label: "Privacy", href: "/privacy" }, { label: "Terms", href: "/terms" }];
 }
