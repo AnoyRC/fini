@@ -56,7 +56,7 @@ Migration `004_retention.sql` only adds; it is **applied to production**.
 **Still owed by the owner:**
 
 - **Any other Mac** that builds fini must be registered in the developer account too (Xcode's Signing & Capabilities offers "Register Device"; `xcodebuild -allowProvisioningDeviceRegistration` does the same), or team signing fails with "Device … isn't registered". Building from the command line needs `-allowProvisioningUpdates`.
-- **An Apple key for revocation:** `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY` in `server/.env.local` (names and where to get them in `.env.example`). Until then deleted accounts' Apple sign-ins are not revoked, which App Review checks.
+- ~~An Apple key for revocation~~ **Done 2026-11-29:** a Sign in with Apple key (configured for `app.fini.Fini`) is in `server/.env.local` as `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY`. The same three must be set on the host when the server is deployed. The owner keeps the `.p8` file; Apple lets it be downloaded only once. Its contents passed through a chat session, which the owner accepted.
 - **The website's address** in `FINI_WEBSITE_URL` (`project.yml`), so the app links the policy and terms, and **a contact address** in `web/src/lib/site.ts`. The RevenueCat paywall should link the same two pages.
 - The earlier items in section 10 (RevenueCat keys, hosting, webhook, paywall, `appl_` key).
 
@@ -65,7 +65,34 @@ Migration `004_retention.sql` only adds; it is **applied to production**.
 - **Apple sign-in on the Mac, against `npm run dev` (real Apple token check).** The owner finished Apple's sheet by hand (it belongs to macOS and may ask for Touch ID). The server verified Apple's identity token and made the account; the app showed it "via Apple", free plan. No Apple refresh token was kept, as expected without the Apple key. Then **Delete account** in the app removed it: no Apple identities and no queued revocations were left. The owner's Apple ID still lists fini, since nothing could be revoked without the key. To drive the Mac app's sidebar in the background, select the `AXRow`, not the cell.
 - **Cleared entries and the wipe, end to end on two simulators against `dev:fake`.** iPhone 17 (with `-finiDemo`) and iPad Pro 11 (M5) (blank), signed in as the dev person, both got the same 9 entries. With the iPad closed, Lunch was deleted on the iPhone. The server's own `stripDeletedEntries` was then run for that account with the clock 31 days ahead, which cleared Lunch's data. The reopened iPad deleted its live copy of Lunch to match, with nothing left unsent, and the server kept the cleared copy. Next the plan was set to free and `wipeLapsedAccounts` was run 31 days ahead (with a stand-in RevenueCat reporting no subscription). It deleted all 24 records and moved the epoch from 1 to 2. With Pro back and both apps relaunched (`-finiCheckPlan YES`), both devices re-sent everything within about a minute. The server again held the same 24 records, both stores matched entry for entry, and nothing was doubled or unsent. As designed, the deleted Lunch came back with its data, because devices re-send their full copies; the next retention run clears it again. The scripts were throwaway; the dev account was deleted, fini was uninstalled from both simulators, and they were shut down.
 
-**Still not tested for real:** a real Apple token exchange or revocation (needs the Apple key). Apple's replies were simulated from its documentation.
+- **Apple token exchange and revocation, for real (after the key went in).** A made-up code sent to Apple's token endpoint came back `invalid_grant`, so Apple accepts the key's client secret. Then, against the real server (`tsx src/index.ts`, which logged "Apple sign-in revocation: ready"), the owner finished Apple's sheet on the Mac. The server swapped the code with Apple and stored the refresh token encrypted. **Delete account** in the app removed the account and its identity, left nothing in `apple_revocations` and logged no failure. The owner then saw fini gone from their Apple ID's Sign in with Apple list, so Apple acted on the revocation. No real Apple identities are left in the database.
+
+**Still not tested for real:** nothing on the Apple side. The retention job's retry of a revocation that failed has only been tested with a stand-in for Apple.
+
+## 0e. RevenueCat and the App Store, set up and proven (2026-11-30)
+
+**Set up by the owner, with guidance:**
+
+- `REVENUECAT_SECRET_KEY` (v2, Customer information read) and `REVENUECAT_PROJECT_ID` (`proj8830f3a2`) are in `server/.env.local`. The server logs "plans are verified with RevenueCat". The key cannot read project configuration, which the server doesn't need.
+- App Store Connect: app record for `app.fini.Fini` (iOS and macOS, SKU `fini`, name "fini - free budget manager"). Subscription group "fini Pro" (display name "fini Pro", custom app name "fini") with `app.fini.pro.monthly` (₹99 base, India) and `app.fini.pro.yearly` (₹799). Each has a duration, prices, localization and a **stand-in review screenshot** (`app-store/review-2034x1398.png`, the welcome screen). Replace it with a screenshot of the real paywall before submitting. The Paid Apps agreement is active.
+- RevenueCat: an App Store app for `app.fini.Fini`, using the team's existing In-App Purchase key and App Store Connect API key (from the owner's earlier app). Both App Store products are attached to the `fini_pro` entitlement and to the `$rc_monthly` and `$rc_annual` packages of the `default` offering, next to the Test Store ones. The App Store public key is `appl_SSTwsxFzyYoqNLToPtNvpDRmQeZ` (public, safe to keep here). **It is not in `project.yml` yet:** Release builds point at `finiapi.anoy.cc`, so it goes in once the server is deployed.
+- A sandbox tester, "fini Tester", country United States. The Mac had an older sandbox account (from the earlier app, Indian store) signed in under App Store > Settings > Sandbox Account; the owner signed it out.
+- Apple's server notifications URL from RevenueCat into App Store Connect: asked for, not confirmed.
+
+**Proven on the Mac (Debug build with the `appl_` key passed on the xcodebuild command line, `-finiInMemory`, against the real server on localhost):**
+
+- The first real **Google sign-in on the Mac** worked.
+- The paywall (RevenueCat's placeholder, no paywall designed) listed both App Store products with Apple's prices.
+- A sandbox purchase of Monthly went through. RevenueCat recorded an active App Store sandbox subscription for the fini account ID.
+- The server's own `refreshPlan`, run for that account with the real RevenueCat key, returned Pro (`app_store`) and stored it. `plan_product` holds RevenueCat's internal product ID (`prod…`), not the store's product ID; nothing reads it for anything else.
+
+Things that went wrong on the way, each the dashboard's setup and now fixed: offering packages with no App Store products (RevenueCat SDK error 23, "no App Store products registered"); products in Missing Metadata (Apple returns nothing); App Store products not attached to `fini_pro` (purchase recorded, no entitlement).
+
+**Sign in with Apple on the Mac failing with `AKAuthenticationError -7071` (found and cleared the same day).** Not a fini bug. The system log (`/usr/bin/log show --predicate 'process == "akd"'`; plain `log` is a zsh builtin) showed a sign-in session opened at 21:58 that `akd`, macOS's sign-in service, never closed: the app had been quit while Apple's sheet was up. After that, every request was refused at "Requesting clearance to authorize" with -7071, which means a sign-in is already in progress. The owner ran `killall akd AKAuthorizationRemoteViewService` (the agent's shell sandbox can't signal system processes); that reset the session, and the next attempt opened Apple's sheet and signed in. The test account was then removed with **Delete account** in the app, and Apple's revocation went through. **When testing, never quit fini while Apple's sheet is open.** If -7071 comes back, run that command, or log out and in. Launching the app's binary directly (not with `open`) also fails; use `open -n --stdout … --stderr …` to keep its log.
+
+**Cleanup:** both accounts made while testing (the Google one with the sandbox purchase, and an Apple one from the evening before) were deleted with the server's own `deleteUser`; the Apple one's token was revoked with Apple (1 revoked, 0 failed). No real identities and no queued revocations are left. The sandbox customer stays in RevenueCat, which is harmless.
+
+**Not tested:** the app noticing the purchase and showing Pro by itself (the relaunch lost the in-memory session before it could); the webhook (needs the deployed server); a purchase on iPhone.
 
 **Safety of the retention job on this Mac:** `npm run dev` runs `src/index.ts`, so its timer runs against the production database. With no RevenueCat key (as in `.env.local` today) it deletes no synced copies at all. It still clears month-old deleted entries and month-old sessions, which is what the hosted server will do anyway.
 
@@ -966,10 +993,10 @@ Rare cases this plan does not handle. Do not design for them without a reason.
 
 By the owner:
 
-- RevenueCat's v2 secret key and project ID, in `server/.env.local`, entered by hand. Names and where to find them: `server/.env.example`.
+- ~~RevenueCat's v2 secret key and project ID~~ Done 2026-11-30 (0e). The same two must be set on the host when deploying.
 - Registering the webhook in RevenueCat once the server is hosted: `https://finiapi.anoy.cc/v1/webhooks/revenuecat`, with the value of `REVENUECAT_WEBHOOK_AUTH` as its Authorization header.
 - A paywall designed for the `default` offering in RevenueCat. The app shows RevenueCat's placeholder until then.
-- An App Store (`appl_`) RevenueCat key for Release builds. Release has none, so it shows Pro as "Soon". The Debug key is a Test Store key and the SDK crashes a Release build given one. **Do not put a live key in before sync exists:** people would be paying for nothing.
+- The App Store (`appl_`) RevenueCat key exists (0e) but is not in Release builds yet. Put it in `project.yml` for Release once the server is deployed. The Debug key is a Test Store key and the SDK crashes a Release build given one.
 - The website's address, a contact address and the App Store link, in `web/src/lib/site.ts`.
 - Deploying the server.
 - The `chown` fix for this Mac's caches (section 4).
