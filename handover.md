@@ -998,7 +998,7 @@ By the owner:
 - A paywall designed for the `default` offering in RevenueCat. The app shows RevenueCat's placeholder until then.
 - The App Store (`appl_`) RevenueCat key exists (0e) but is not in Release builds yet. Put it in `project.yml` for Release once the server is deployed. The Debug key is a Test Store key and the SDK crashes a Release build given one.
 - The website's address, a contact address and the App Store link, in `web/src/lib/site.ts`.
-- Deploying the server.
+- Deploying the server. The steps are in `server/README.md`, "Deploy with PM2": one PM2 process `fini-api` on port 7080 (`server/ecosystem.config.cjs`) behind a reverse proxy for `finiapi.anoy.cc`. The config was tried on this Mac with a throwaway PM2: production mode, `/health` answered, and a reload shut down cleanly. The website has the same setup: `fini-web` on `127.0.0.1:7081` (`web/ecosystem.config.cjs`, steps in `web/README.md`); `NEXT_PUBLIC_SITE_URL` goes in `web/.env.production.local` before building. Tried the same way: `/`, `/privacy` and `/terms` answered 200, before and after a reload.
 - The `chown` fix for this Mac's caches (section 4).
 - Whether Sign in with Apple stays switched on for the owner's developer team (`project.yml` has the entitlement line and says how to remove it).
 

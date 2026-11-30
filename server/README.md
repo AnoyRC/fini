@@ -24,6 +24,123 @@ audiences; see `.env.example`.
 | `npm run retention` | Runs the retention job once (built); `retention:dev` runs it from source |
 | `npm run typecheck` | Type-checks `src/`, `test/` and `dev/` |
 
+## Deploy with PM2
+
+The server runs as one PM2 process, `fini-api`, on port 7080
+([ecosystem.config.cjs](ecosystem.config.cjs)). A reverse proxy in front of it
+serves `https://finiapi.anoy.cc` and passes requests to `127.0.0.1:7080`.
+
+### First time on the host
+
+Needs Node 22 or newer, git, and PM2 (`npm install -g pm2`).
+
+1. Get the code:
+
+   ```bash
+   git clone <repo> fini && cd fini/server
+   ```
+
+2. Write `.env.local` in `server/` by hand, the same settings as on the
+   development Mac (`.env.example` lists them all):
+   - `DATABASE_URL` and `DATABASE_URL_UNPOOLED`
+   - `JWT_SECRET`: **the same value as before.** Changing it signs everyone
+     out and makes stored Apple tokens unreadable.
+   - `APPLE_AUDIENCES`, `GOOGLE_AUDIENCES`
+   - `REVENUECAT_SECRET_KEY`, `REVENUECAT_PROJECT_ID`, `REVENUECAT_WEBHOOK_AUTH`
+   - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`
+   - `TRUST_PROXY`: how many proxies sit in front of the server, so the request
+     limiter sees each person's own address. `1` for nginx or a Cloudflare
+     Tunnel alone; `2` for Cloudflare's proxy in front of nginx.
+
+   Leave `PORT` and `NODE_ENV` out: PM2 sets them. Leave
+   `REVENUECAT_ALLOW_TEST_STORE` out (off). Then `chmod 600 .env.local`.
+
+3. Build, bring the database up to date, and start:
+
+   ```bash
+   npm ci
+   npm run build
+   npm run migrate
+   pm2 start ecosystem.config.cjs
+   ```
+
+4. Check it:
+
+   ```bash
+   pm2 logs fini-api --lines 20
+   ```
+
+   ```bash
+   curl -s http://127.0.0.1:7080/health
+   ```
+
+   The log should say `listening on port 7080 (production)`, `plans are
+   verified with RevenueCat`, `RevenueCat webhook: ready` and `Apple sign-in
+   revocation: ready`, and a minute later a `retention:` line.
+
+5. Start it again after the host reboots:
+
+   ```bash
+   pm2 save
+   ```
+
+   ```bash
+   pm2 startup
+   ```
+
+   `pm2 startup` prints one command (with `sudo`) to run once.
+
+6. Keep the logs from filling the disk:
+
+   ```bash
+   pm2 install pm2-logrotate
+   ```
+
+### The reverse proxy
+
+With nginx, inside the `server { … }` block for `finiapi.anoy.cc` (with HTTPS
+set up, for example by certbot):
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:7080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 1m;
+}
+```
+
+Port 7080 itself should not be open to the internet; only the proxy talks to
+it.
+
+### Each update
+
+```bash
+cd fini && git pull && cd server
+```
+
+```bash
+npm ci && npm run build && npm run migrate && pm2 reload fini-api
+```
+
+`npm run migrate` only applies migrations that haven't run, so it is safe
+every time. With one process, `pm2 reload` is a short restart: the server
+finishes open requests first.
+
+### After the first deploy
+
+- In RevenueCat, register the webhook:
+  `https://finiapi.anoy.cc/v1/webhooks/revenuecat`, with the value of
+  `REVENUECAT_WEBHOOK_AUTH` as its Authorization header. Its test event should
+  get a 200 and show in `pm2 logs`.
+- Release builds of the app already point at `https://finiapi.anoy.cc`.
+
+### Never on the server
+
+`npm run dev:fake` (made-up identities) and `npm test` (writes test accounts).
+Both use the database in `.env.local`.
+
 ## Endpoints
 
 | | |
